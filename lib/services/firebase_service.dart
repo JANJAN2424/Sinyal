@@ -1,0 +1,1212 @@
+import 'dart:io';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+import 'package:flutter/foundation.dart';
+import 'package:sinyal/firebase_options.dart';
+
+class FirebaseService {
+  // Singleton pattern
+  static final FirebaseService _instance = FirebaseService._internal();
+  factory FirebaseService() => _instance;
+  FirebaseService._internal();
+
+  // Firebase instances
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  final FirebaseStorage _storage = FirebaseStorage.instance;
+  final GoogleSignIn _googleSignIn = GoogleSignIn(
+    scopes: ['email'],
+    serverClientId:
+        '88114908795-c6n52nilqf3k3dcj7a91ma9cl4fspoh1.apps.googleusercontent.com',
+  );
+
+  // Get current user
+  User? get currentUser => _auth.currentUser;
+  bool get isLoggedIn => _auth.currentUser != null;
+  bool get isAnonymous => _auth.currentUser?.isAnonymous ?? false;
+  bool get hasAuthenticatedSession {
+    final user = _auth.currentUser;
+    return user != null && !user.isAnonymous;
+  }
+
+  // Current active chat session ID
+  String? _currentChatId;
+
+  // Initialize Firebase
+  static Future<void> initialize() async {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+    debugPrint('Firebase initialized successfully!');
+  }
+
+  // ========== AUTHENTICATION ==========
+
+  // Sign in anonymously (no login required)
+  Future<User?> signInAnonymously() async {
+    try {
+      final userCredential = await _auth.signInAnonymously();
+      debugPrint('Signed in anonymously: ${userCredential.user?.uid}');
+      return userCredential.user;
+    } catch (e) {
+      debugPrint('Anonymous sign in failed: $e');
+      return null;
+    }
+  }
+
+  // Sign in with Google
+  Future<User?> signInWithGoogle() async {
+    try {
+      final googleUser = await _googleSignIn.signIn();
+      if (googleUser == null) {
+        debugPrint('Google sign-in was cancelled by user');
+        return null;
+      }
+
+      final googleAuth = await googleUser.authentication;
+      if (googleAuth.idToken == null) {
+        throw FirebaseAuthException(
+          code: 'missing-google-id-token',
+          message: 'Google Sign-In did not return an ID token.',
+        );
+      }
+
+      final credential = GoogleAuthProvider.credential(
+        idToken: googleAuth.idToken,
+        accessToken: googleAuth.accessToken,
+      );
+
+      final userCredential = await _auth.signInWithCredential(credential);
+      final user = userCredential.user;
+
+      if (user != null) {
+        await _saveGoogleUserProfileSafely(user);
+      }
+
+      debugPrint('Signed in with Google: ${user?.email}');
+      return user;
+    } on FirebaseAuthException {
+      rethrow;
+    } catch (e) {
+      debugPrint('Google sign in failed: $e');
+      throw FirebaseAuthException(
+        code: 'google-sign-in-failed',
+        message: e.toString(),
+      );
+    }
+  }
+
+  // Sign in with email and password
+  Future<User?> signInWithEmail(String email, String password) async {
+    try {
+      final userCredential = await _auth.signInWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+      debugPrint('Signed in: ${userCredential.user?.email}');
+      return userCredential.user;
+    } catch (e) {
+      debugPrint('Sign in failed: $e');
+      return null;
+    }
+  }
+
+  // Sign up with email and password
+  Future<User?> signUpWithEmail(String email, String password) async {
+    try {
+      final userCredential = await _auth.createUserWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+      debugPrint('Account created: ${userCredential.user?.email}');
+      return userCredential.user;
+    } catch (e) {
+      debugPrint('Sign up failed: $e');
+      return null;
+    }
+  }
+
+  // Sign out
+  Future<void> signOut() async {
+    try {
+      try {
+        if (await _googleSignIn.isSignedIn()) {
+          await _googleSignIn.disconnect();
+        }
+      } catch (e) {
+        debugPrint('Google disconnect fallback: $e');
+        try {
+          await _googleSignIn.signOut();
+        } catch (signOutError) {
+          debugPrint('Google sign out fallback failed: $signOutError');
+        }
+      }
+
+      try {
+        await _auth.signOut();
+      } catch (e) {
+        debugPrint('Firebase sign out failed: $e');
+        rethrow;
+      }
+
+      _currentChatId = null;
+      debugPrint('Signed out successfully');
+    } catch (e) {
+      debugPrint('Sign out failed: $e');
+      rethrow;
+    }
+  }
+
+  // Reset password
+  Future<bool> resetPassword(String email) async {
+    try {
+      await _auth.sendPasswordResetEmail(email: email);
+      debugPrint('Password reset email sent to $email');
+      return true;
+    } catch (e) {
+      debugPrint('Failed to send password reset email: $e');
+      return false;
+    }
+  }
+
+  // Check if user is authenticated
+  Future<bool> ensureAuthenticated() async {
+    if (currentUser != null) {
+      return true;
+    }
+    final user = await signInAnonymously();
+    return user != null;
+  }
+
+  // ========== FIELD REPORTS ==========
+
+  Future<String?> saveFieldReport({
+    required String category,
+    required String type,
+    required String title,
+    required String description,
+    required String locationLabel,
+    required bool locationAvailable,
+    double? latitude,
+    double? longitude,
+  }) async {
+    try {
+      await ensureAuthenticated();
+
+      final user = currentUser;
+      final reporterName = user?.displayName?.trim().isNotEmpty == true
+          ? user!.displayName!.trim()
+          : user?.email ?? 'Anonymous User';
+
+      final docRef = await _firestore.collection('field_reports').add({
+        'category': category,
+        'type': type,
+        'title': title,
+        'description': description,
+        'locationLabel': locationLabel,
+        'locationAvailable': locationAvailable,
+        'latitude': latitude,
+        'longitude': longitude,
+        'status': 'new',
+        'reporterId': user?.uid,
+        'reporterName': reporterName,
+        'createdAt': FieldValue.serverTimestamp(),
+        'clientCreatedAt': DateTime.now().toIso8601String(),
+      });
+
+      debugPrint('Field report saved: ${docRef.id}');
+      return docRef.id;
+    } catch (e) {
+      debugPrint('Failed to save field report: $e');
+      return null;
+    }
+  }
+
+  Stream<List<Map<String, dynamic>>> getRecentFieldReports({int limit = 50}) {
+    return _firestore
+        .collection('field_reports')
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map((snapshot) {
+          return snapshot.docs.map((doc) {
+            final data = doc.data();
+            data['id'] = doc.id;
+            data['createdAtDate'] = _dateTimeFromValue(
+              data['createdAt'],
+              fallbackIso: data['clientCreatedAt'] as String?,
+            );
+            return data;
+          }).toList();
+        });
+  }
+
+  DateTime _dateTimeFromValue(dynamic value, {String? fallbackIso}) {
+    if (value is Timestamp) {
+      return value.toDate();
+    }
+    if (value is DateTime) {
+      return value;
+    }
+    if (fallbackIso != null) {
+      return DateTime.tryParse(fallbackIso) ?? DateTime.now();
+    }
+    return DateTime.now();
+  }
+
+  // ========== USER PROFILE MANAGEMENT ==========
+
+  // Get user profile data
+  Future<Map<String, dynamic>?> getUserProfile() async {
+    try {
+      final user = currentUser;
+      if (user == null) {
+        return null;
+      }
+
+      final doc = await _firestore.collection('users').doc(user.uid).get();
+
+      if (doc.exists) {
+        return {
+          'displayName':
+              doc.data()?['displayName'] ?? user.displayName ?? 'Student User',
+          'photoURL': doc.data()?['photoURL'] ?? user.photoURL,
+          'email': user.email,
+        };
+      } else {
+        return {
+          'displayName': user.displayName ?? 'Student User',
+          'photoURL': user.photoURL,
+          'email': user.email,
+        };
+      }
+    } catch (e) {
+      debugPrint('Error getting user profile: $e');
+      return null;
+    }
+  }
+
+  // Update user profile
+  Future<void> updateUserProfile({
+    String? displayName,
+    String? photoURL,
+  }) async {
+    try {
+      final user = currentUser;
+      if (user == null) {
+        throw Exception('No user logged in');
+      }
+
+      if (displayName != null) {
+        await user.updateDisplayName(displayName);
+      }
+      if (photoURL != null) {
+        await user.updatePhotoURL(photoURL);
+      }
+
+      final updates = <String, dynamic>{
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (displayName != null) {
+        updates['displayName'] = displayName;
+      }
+      if (photoURL != null) {
+        updates['photoURL'] = photoURL;
+      }
+
+      await _firestore
+          .collection('users')
+          .doc(user.uid)
+          .set(updates, SetOptions(merge: true));
+
+      debugPrint('User profile updated');
+    } catch (e) {
+      debugPrint('Error updating user profile: $e');
+      rethrow; // ✅ Fix: rethrow instead of throw e
+    }
+  }
+
+  Future<void> _saveGoogleUserProfileSafely(User user) async {
+    try {
+      await _firestore.collection('users').doc(user.uid).set({
+        'uid': user.uid,
+        'displayName': user.displayName,
+        'email': user.email,
+        'photoURL': user.photoURL,
+        'phoneNumber': user.phoneNumber,
+        'providerIds': user.providerData
+            .map((entry) => entry.providerId)
+            .toList(),
+        'lastLoginAt': FieldValue.serverTimestamp(),
+        'createdAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied') {
+        debugPrint(
+          'Google sign-in succeeded, but Firestore blocked users/${user.uid}. '
+          'Update Firestore rules to allow authenticated users to write their own profile.',
+        );
+        return;
+      }
+      rethrow;
+    }
+  }
+
+  // Get user statistics
+  Future<Map<String, dynamic>> getUserStatistics() async {
+    try {
+      final user = currentUser;
+      if (user == null) {
+        return {'homeworkSubmissions': 0, 'streakDays': 0, 'weeklyUsage': {}};
+      }
+
+      final homeworkQuery = await _firestore
+          .collection('homework')
+          .where('userId', isEqualTo: user.uid)
+          .get();
+
+      final homeworkCount = homeworkQuery.docs.length;
+
+      Map<String, int> weeklyUsage = {};
+      final now = DateTime.now();
+
+      for (var doc in homeworkQuery.docs) {
+        final timestamp = doc.data()['timestamp'] as Timestamp?;
+        if (timestamp != null) {
+          final date = timestamp.toDate();
+          final dateKey =
+              '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+          weeklyUsage[dateKey] = (weeklyUsage[dateKey] ?? 0) + 1;
+        }
+      }
+
+      int streakDays = 0;
+      DateTime checkDate = DateTime(now.year, now.month, now.day);
+
+      while (true) {
+        final dateKey =
+            '${checkDate.year}-${checkDate.month.toString().padLeft(2, '0')}-${checkDate.day.toString().padLeft(2, '0')}';
+        if (weeklyUsage.containsKey(dateKey) && weeklyUsage[dateKey]! > 0) {
+          streakDays++;
+          checkDate = checkDate.subtract(const Duration(days: 1));
+        } else {
+          break;
+        }
+      }
+
+      debugPrint(
+        'User stats: $homeworkCount submissions, $streakDays day streak',
+      );
+      return {
+        'homeworkSubmissions': homeworkCount,
+        'streakDays': streakDays,
+        'weeklyUsage': weeklyUsage,
+      };
+    } catch (e) {
+      debugPrint('Error getting user statistics: $e');
+      return {'homeworkSubmissions': 0, 'streakDays': 0, 'weeklyUsage': {}};
+    }
+  }
+
+  // ========== FIRESTORE DATABASE - HOMEWORK ==========
+
+  // Save homework submission
+  Future<String?> saveHomework({
+    required String question,
+    required String answer,
+    String? imageUrl,
+  }) async {
+    try {
+      if (currentUser == null) {
+        await signInAnonymously();
+      }
+      if (currentUser == null) {
+        throw Exception('Failed to authenticate user');
+      }
+
+      final docRef = await _firestore.collection('homework').add({
+        'userId': currentUser!.uid,
+        'question': question,
+        'answer': answer,
+        'imageUrl': imageUrl ?? '',
+        'timestamp': FieldValue.serverTimestamp(),
+        'createdAt': DateTime.now().toIso8601String(),
+      });
+
+      debugPrint('Homework saved: ${docRef.id}');
+      return docRef.id;
+    } catch (e) {
+      debugPrint('Failed to save homework: $e');
+      return null;
+    }
+  }
+
+  // Get user's homework history (Stream for real-time updates)
+  Stream<List<Map<String, dynamic>>> getHomeworkHistory() {
+    if (currentUser == null) {
+      debugPrint('No user logged in, returning empty stream');
+      return Stream.value([]);
+    }
+
+    return _firestore
+        .collection('homework')
+        .where('userId', isEqualTo: currentUser!.uid)
+        .orderBy('timestamp', descending: true)
+        .limit(50)
+        .snapshots()
+        .map((snapshot) {
+          debugPrint('Loaded ${snapshot.docs.length} homework items');
+          return snapshot.docs.map((doc) {
+            final data = doc.data();
+            data['id'] = doc.id;
+            return data;
+          }).toList();
+        })
+        .handleError((error) {
+          debugPrint('Error in homework stream: $error');
+          return <Map<String, dynamic>>[];
+        });
+  }
+
+  // Get homework history as Future (one-time fetch)
+  Future<List<Map<String, dynamic>>> getHomeworkHistoryOnce() async {
+    try {
+      if (currentUser == null) {
+        debugPrint('No user logged in');
+        return [];
+      }
+
+      final snapshot = await _firestore
+          .collection('homework')
+          .where('userId', isEqualTo: currentUser!.uid)
+          .orderBy('timestamp', descending: true)
+          .limit(50)
+          .get();
+
+      debugPrint('Loaded ${snapshot.docs.length} homework items');
+      return snapshot.docs.map((doc) {
+        final data = doc.data();
+        data['id'] = doc.id;
+        return data;
+      }).toList();
+    } catch (e) {
+      debugPrint('Failed to load homework history: $e');
+      return [];
+    }
+  }
+
+  // Get single homework by ID
+  Future<Map<String, dynamic>?> getHomeworkById(String homeworkId) async {
+    try {
+      if (currentUser == null) {
+        return null;
+      }
+
+      final doc = await _firestore.collection('homework').doc(homeworkId).get();
+
+      if (!doc.exists) {
+        debugPrint('Homework not found: $homeworkId');
+        return null;
+      }
+
+      final data = doc.data();
+      if (data == null) {
+        return null;
+      }
+
+      if (data['userId'] != currentUser!.uid) {
+        debugPrint('Unauthorized access attempt to homework: $homeworkId');
+        return null;
+      }
+
+      data['id'] = doc.id;
+      return data;
+    } catch (e) {
+      debugPrint('Failed to get homework: $e');
+      return null;
+    }
+  }
+
+  // Update homework
+  Future<bool> updateHomework(
+    String homeworkId, {
+    String? question,
+    String? answer,
+  }) async {
+    try {
+      if (currentUser == null) {
+        return false;
+      }
+
+      final updates = <String, dynamic>{};
+      if (question != null) {
+        updates['question'] = question;
+      }
+      if (answer != null) {
+        updates['answer'] = answer;
+      }
+      if (updates.isEmpty) {
+        return false;
+      }
+
+      await _firestore.collection('homework').doc(homeworkId).update(updates);
+      debugPrint('Homework updated: $homeworkId');
+      return true;
+    } catch (e) {
+      debugPrint('Failed to update homework: $e');
+      return false;
+    }
+  }
+
+  // Delete homework
+  Future<bool> deleteHomework(String homeworkId) async {
+    try {
+      if (currentUser == null) {
+        debugPrint('No user logged in');
+        return false;
+      }
+
+      await _firestore.collection('homework').doc(homeworkId).delete();
+      debugPrint('Homework deleted: $homeworkId');
+      return true;
+    } catch (e) {
+      debugPrint('Failed to delete homework: $e');
+      return false;
+    }
+  }
+
+  // Delete all homework for current user
+  Future<bool> deleteAllHomework() async {
+    try {
+      if (currentUser == null) {
+        return false;
+      }
+
+      final snapshot = await _firestore
+          .collection('homework')
+          .where('userId', isEqualTo: currentUser!.uid)
+          .get();
+
+      final batch = _firestore.batch();
+      for (var doc in snapshot.docs) {
+        batch.delete(doc.reference);
+
+        final data = doc.data();
+        final imageUrl = data['imageUrl'] as String?;
+        if (imageUrl != null && imageUrl.isNotEmpty) {
+          try {
+            await deleteImage(imageUrl);
+          } catch (e) {
+            debugPrint('Failed to delete image for ${doc.id}: $e');
+          }
+        }
+      }
+
+      await batch.commit();
+      debugPrint('All homework deleted (${snapshot.docs.length} items)');
+      return true;
+    } catch (e) {
+      debugPrint('Failed to delete all homework: $e');
+      return false;
+    }
+  }
+
+  // Search homework
+  Future<List<Map<String, dynamic>>> searchHomework(String query) async {
+    try {
+      if (currentUser == null) {
+        return [];
+      }
+      if (query.trim().isEmpty) {
+        return [];
+      }
+
+      final snapshot = await _firestore
+          .collection('homework')
+          .where('userId', isEqualTo: currentUser!.uid)
+          .orderBy('timestamp', descending: true)
+          .get();
+
+      final lowerQuery = query.toLowerCase();
+      final results = snapshot.docs
+          .where((doc) {
+            final data = doc.data();
+            final question = (data['question'] as String? ?? '').toLowerCase();
+            final answer = (data['answer'] as String? ?? '').toLowerCase();
+            return question.contains(lowerQuery) || answer.contains(lowerQuery);
+          })
+          .map((doc) {
+            final data = doc.data();
+            data['id'] = doc.id;
+            return data;
+          })
+          .toList();
+
+      debugPrint('Search results: ${results.length} items for "$query"');
+      return results;
+    } catch (e) {
+      debugPrint('Search failed: $e');
+      return [];
+    }
+  }
+
+  // ========== FIRESTORE DATABASE - CHATBOT ==========
+
+  // Create a new chat session with title
+  Future<String?> createChatSession() async {
+    if (currentUser == null) {
+      return null;
+    }
+
+    try {
+      final docRef = await _firestore
+          .collection('users')
+          .doc(currentUser!.uid)
+          .collection('chat_sessions')
+          .add({
+            'title': 'New Chat',
+            'createdAt': FieldValue.serverTimestamp(),
+            'lastMessageAt': FieldValue.serverTimestamp(),
+            'messageCount': 0,
+          });
+
+      _currentChatId = docRef.id;
+      debugPrint('New chat session created: $_currentChatId');
+      return docRef.id;
+    } catch (e) {
+      debugPrint('Error creating chat session: $e');
+      return null;
+    }
+  }
+
+  // Update chat title based on first user message
+  Future<void> updateChatTitle(String chatId, String title) async {
+    if (currentUser == null) {
+      return;
+    }
+
+    try {
+      final truncatedTitle = title.length > 50
+          ? '${title.substring(0, 47)}...'
+          : title;
+
+      await _firestore
+          .collection('users')
+          .doc(currentUser!.uid)
+          .collection('chat_sessions')
+          .doc(chatId)
+          .update({
+            'title': truncatedTitle,
+            'lastMessageAt': FieldValue.serverTimestamp(),
+          });
+      debugPrint('Chat title updated: $truncatedTitle');
+    } catch (e) {
+      debugPrint('Error updating chat title: $e');
+    }
+  }
+
+  Future<void> renameChatSession(String chatId, String title) async {
+    if (currentUser == null) {
+      return;
+    }
+
+    final normalizedTitle = title.trim();
+    if (normalizedTitle.isEmpty) {
+      return;
+    }
+
+    try {
+      final truncatedTitle = normalizedTitle.length > 50
+          ? '${normalizedTitle.substring(0, 47)}...'
+          : normalizedTitle;
+
+      await _firestore
+          .collection('users')
+          .doc(currentUser!.uid)
+          .collection('chat_sessions')
+          .doc(chatId)
+          .update({
+            'title': truncatedTitle,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+      debugPrint('Chat session renamed: $truncatedTitle');
+    } catch (e) {
+      debugPrint('Error renaming chat session: $e');
+    }
+  }
+
+  // Save a message to current chat session
+  Future<void> saveChatMessage({
+    required String text,
+    required bool isUser,
+    required DateTime timestamp,
+    bool isFirstUserMessage = false,
+  }) async {
+    if (currentUser == null || _currentChatId == null) {
+      debugPrint(
+        'Cannot save message: userId=${currentUser?.uid}, chatId=$_currentChatId',
+      );
+      return;
+    }
+
+    try {
+      debugPrint('Saving message to Firestore...');
+      debugPrint('   User ID: ${currentUser!.uid}');
+      debugPrint('   Chat ID: $_currentChatId');
+      debugPrint(
+        '   Message: ${text.substring(0, text.length > 50 ? 50 : text.length)}...',
+      );
+      debugPrint('   Is User: $isUser');
+
+      final messageRef = await _firestore
+          .collection('users')
+          .doc(currentUser!.uid)
+          .collection('chat_sessions')
+          .doc(_currentChatId)
+          .collection('messages')
+          .add({
+            'text': text,
+            'isUser': isUser,
+            'timestamp': Timestamp.fromDate(timestamp),
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+
+      debugPrint('Message saved with ID: ${messageRef.id}');
+
+      final sessionRef = _firestore
+          .collection('users')
+          .doc(currentUser!.uid)
+          .collection('chat_sessions')
+          .doc(_currentChatId);
+
+      await sessionRef.update({
+        'lastMessageAt': FieldValue.serverTimestamp(),
+        'messageCount': FieldValue.increment(1),
+      });
+
+      debugPrint('Session metadata updated');
+
+      if (isUser && isFirstUserMessage) {
+        debugPrint('Updating chat title with first user message...');
+        await updateChatTitle(_currentChatId!, text);
+      }
+
+      debugPrint('Message saved to chat $_currentChatId');
+    } catch (e) {
+      debugPrint('Error saving message: $e');
+      debugPrint('   Stack trace: ${StackTrace.current}');
+    }
+  }
+
+  // Load messages from a specific chat session
+  Future<List<Map<String, dynamic>>> loadChatMessages(String chatId) async {
+    if (currentUser == null) {
+      return [];
+    }
+
+    try {
+      _currentChatId = chatId;
+
+      final querySnapshot = await _firestore
+          .collection('users')
+          .doc(currentUser!.uid)
+          .collection('chat_sessions')
+          .doc(chatId)
+          .collection('messages')
+          .orderBy('timestamp', descending: false)
+          .get();
+
+      return querySnapshot.docs.map((doc) {
+        final data = doc.data();
+        return {
+          'id': doc.id,
+          'text': data['text'] as String,
+          'isUser': data['isUser'] as bool,
+          'timestamp': (data['timestamp'] as Timestamp).toDate(),
+        };
+      }).toList();
+    } catch (e) {
+      debugPrint('Error loading chat messages: $e');
+      return [];
+    }
+  }
+
+  // Get all chat sessions for user
+  Future<List<Map<String, dynamic>>> getAllChatSessions() async {
+    if (currentUser == null) {
+      return [];
+    }
+
+    try {
+      final querySnapshot = await _firestore
+          .collection('users')
+          .doc(currentUser!.uid)
+          .collection('chat_sessions')
+          .orderBy('lastMessageAt', descending: true)
+          .get();
+
+      return querySnapshot.docs.map((doc) {
+        final data = doc.data();
+        return {
+          'id': doc.id,
+          'title': data['title'] as String,
+          'messageCount': data['messageCount'] as int? ?? 0,
+          'lastMessageAt': data['lastMessageAt'] != null
+              ? (data['lastMessageAt'] as Timestamp).toDate()
+              : DateTime.now(),
+        };
+      }).toList();
+    } catch (e) {
+      debugPrint('Error loading chat sessions: $e');
+      return [];
+    }
+  }
+
+  // Get or create active chat session
+  Future<String?> getOrCreateActiveChatSession() async {
+    if (currentUser == null) {
+      return null;
+    }
+    if (_currentChatId != null) {
+      return _currentChatId;
+    }
+
+    try {
+      final querySnapshot = await _firestore
+          .collection('users')
+          .doc(currentUser!.uid)
+          .collection('chat_sessions')
+          .orderBy('lastMessageAt', descending: true)
+          .limit(1)
+          .get();
+
+      if (querySnapshot.docs.isNotEmpty) {
+        final doc = querySnapshot.docs.first;
+        final data = doc.data();
+        final lastMessageAt = data['lastMessageAt'] as Timestamp?;
+
+        if (lastMessageAt != null) {
+          final hoursSinceLastMessage = DateTime.now()
+              .difference(lastMessageAt.toDate())
+              .inHours;
+
+          if (hoursSinceLastMessage < 24) {
+            _currentChatId = doc.id;
+            return doc.id;
+          }
+        }
+      }
+
+      return await createChatSession();
+    } catch (e) {
+      debugPrint('Error getting active session: $e');
+      return await createChatSession();
+    }
+  }
+
+  // Delete a chat session and all its messages
+  Future<void> deleteChatSession(String chatId) async {
+    if (currentUser == null) {
+      return;
+    }
+
+    try {
+      final messagesSnapshot = await _firestore
+          .collection('users')
+          .doc(currentUser!.uid)
+          .collection('chat_sessions')
+          .doc(chatId)
+          .collection('messages')
+          .get();
+
+      final batch = _firestore.batch();
+      for (var doc in messagesSnapshot.docs) {
+        batch.delete(doc.reference);
+      }
+      await batch.commit();
+
+      await _firestore
+          .collection('users')
+          .doc(currentUser!.uid)
+          .collection('chat_sessions')
+          .doc(chatId)
+          .delete();
+
+      if (_currentChatId == chatId) {
+        _currentChatId = null;
+      }
+
+      debugPrint('Chat session deleted: $chatId');
+    } catch (e) {
+      debugPrint('Error deleting chat session: $e');
+    }
+  }
+
+  // Set current chat session
+  void setCurrentChatId(String chatId) {
+    _currentChatId = chatId;
+  }
+
+  // Get current chat ID
+  String? getCurrentChatId() {
+    return _currentChatId;
+  }
+
+  // Start new chat (reset current session)
+  void startNewChat() {
+    _currentChatId = null;
+  }
+
+  // ========== FIREBASE STORAGE ==========
+
+  // Upload image to Firebase Storage
+  Future<String?> uploadImage(String filePath, String fileName) async {
+    try {
+      final file = await File(filePath).readAsBytes();
+      final ref = _storage.ref().child('homework_images/$fileName');
+
+      final metadata = SettableMetadata(
+        contentType: 'image/jpeg',
+        customMetadata: {
+          'uploadedBy': currentUser?.uid ?? 'unknown',
+          'uploadedAt': DateTime.now().toIso8601String(),
+        },
+      );
+
+      await ref.putData(file, metadata);
+      final downloadUrl = await ref.getDownloadURL();
+
+      debugPrint('Image uploaded: $downloadUrl');
+      return downloadUrl;
+    } catch (e) {
+      debugPrint('Failed to upload image: $e');
+      return null;
+    }
+  }
+
+  // Upload profile image to Firebase Storage
+  Future<String?> uploadProfileImage(String filePath, String fileName) async {
+    try {
+      final file = await File(filePath).readAsBytes();
+      final ref = _storage.ref().child(
+        'profile_images/$fileName',
+      ); // ✅ Fix: use _storage field
+
+      final metadata = SettableMetadata(
+        contentType: 'image/jpeg',
+        customMetadata: {
+          'uploadedBy': currentUser?.uid ?? 'unknown',
+          'uploadedAt': DateTime.now().toIso8601String(),
+        },
+      );
+
+      await ref.putData(file, metadata);
+      final downloadUrl = await ref.getDownloadURL();
+
+      debugPrint('Profile image uploaded: $downloadUrl');
+      return downloadUrl;
+    } catch (e) {
+      debugPrint('Failed to upload profile image: $e');
+      return null;
+    }
+  }
+
+  // Delete image from Firebase Storage
+  Future<bool> deleteImage(String imageUrl) async {
+    try {
+      if (imageUrl.isEmpty) {
+        debugPrint('Empty image URL, skipping delete');
+        return true;
+      }
+
+      final ref = _storage.refFromURL(imageUrl);
+      await ref.delete();
+      debugPrint('Image deleted: $imageUrl');
+      return true;
+    } catch (e) {
+      debugPrint('Failed to delete image: $e');
+      if (e.toString().contains('object-not-found')) {
+        debugPrint('Image already deleted or not found');
+        return true;
+      }
+      return false;
+    }
+  }
+
+  // Get image metadata
+  Future<Map<String, dynamic>?> getImageMetadata(String imageUrl) async {
+    try {
+      final ref = _storage.refFromURL(imageUrl);
+      final metadata = await ref.getMetadata();
+
+      return {
+        'name': metadata.name,
+        'bucket': metadata.bucket,
+        'contentType': metadata.contentType,
+        'size': metadata.size,
+        'created': metadata.timeCreated,
+        'updated': metadata.updated,
+      };
+    } catch (e) {
+      debugPrint('Failed to get image metadata: $e');
+      return null;
+    }
+  }
+
+  // ========== ANALYTICS & TRACKING ==========
+
+  // Track homework submission
+  Future<void> trackHomeworkSubmission() async {
+    try {
+      await _firestore.collection('analytics').add({
+        'userId': currentUser?.uid ?? 'anonymous',
+        'action': 'homework_submitted',
+        'timestamp': FieldValue.serverTimestamp(),
+        'platform': Platform.operatingSystem,
+      });
+      debugPrint('Homework submission tracked');
+    } catch (e) {
+      debugPrint('Failed to track submission: $e');
+    }
+  }
+
+  // Track user action
+  Future<void> trackAction(String action, {Map<String, dynamic>? data}) async {
+    try {
+      await _firestore.collection('analytics').add({
+        'userId': currentUser?.uid ?? 'anonymous',
+        'action': action,
+        'data': data ?? {},
+        'timestamp': FieldValue.serverTimestamp(),
+        'platform': Platform.operatingSystem,
+      });
+      debugPrint('Action tracked: $action');
+    } catch (e) {
+      debugPrint('Failed to track action: $e');
+    }
+  }
+
+  // Get usage statistics
+  Future<Map<String, int>> getStatistics() async {
+    try {
+      if (currentUser == null) {
+        debugPrint('No user logged in');
+        return {};
+      }
+
+      final snapshot = await _firestore
+          .collection('homework')
+          .where('userId', isEqualTo: currentUser!.uid)
+          .get();
+
+      final now = DateTime.now();
+
+      return {
+        'totalSubmissions': snapshot.docs.length,
+        'thisWeek': snapshot.docs.where((doc) {
+          final timestamp = doc.data()['timestamp'] as Timestamp?;
+          if (timestamp == null) {
+            return false;
+          }
+          final date = timestamp.toDate();
+          final weekAgo = now.subtract(const Duration(days: 7));
+          return date.isAfter(weekAgo);
+        }).length,
+        'thisMonth': snapshot.docs.where((doc) {
+          final timestamp = doc.data()['timestamp'] as Timestamp?;
+          if (timestamp == null) {
+            return false;
+          }
+          final date = timestamp.toDate();
+          return date.year == now.year && date.month == now.month;
+        }).length,
+        'today': snapshot.docs.where((doc) {
+          final timestamp = doc.data()['timestamp'] as Timestamp?;
+          if (timestamp == null) {
+            return false;
+          }
+          final date = timestamp.toDate();
+          return date.year == now.year &&
+              date.month == now.month &&
+              date.day == now.day;
+        }).length,
+      };
+    } catch (e) {
+      debugPrint('Failed to get statistics: $e');
+      return {};
+    }
+  }
+
+  // Get detailed analytics
+  Future<Map<String, dynamic>> getDetailedAnalytics() async {
+    try {
+      if (currentUser == null) {
+        return {};
+      }
+
+      await _firestore
+          .collection('homework')
+          .where('userId', isEqualTo: currentUser!.uid)
+          .get();
+
+      final chatSnapshot = await _firestore
+          .collection('users')
+          .doc(currentUser!.uid)
+          .collection('chat_sessions')
+          .get();
+
+      final stats = await getStatistics();
+
+      return {
+        ...stats,
+        'totalChats': chatSnapshot.docs.length,
+        'averageHomeworkPerWeek': stats['totalSubmissions']! > 0
+            ? (stats['totalSubmissions']! / 52).ceil()
+            : 0,
+      };
+    } catch (e) {
+      debugPrint('Failed to get detailed analytics: $e');
+      return {};
+    }
+  }
+
+  // ========== UTILITY METHODS ==========
+
+  // Clear all user data (for account deletion)
+  Future<bool> clearAllUserData() async {
+    try {
+      if (currentUser == null) {
+        return false;
+      }
+
+      await deleteAllHomework();
+
+      final chatSessions = await getAllChatSessions();
+      for (var session in chatSessions) {
+        await deleteChatSession(session['id']);
+      }
+
+      debugPrint('All user data cleared');
+      return true;
+    } catch (e) {
+      debugPrint('Failed to clear user data: $e');
+      return false;
+    }
+  }
+
+  // Check service health
+  Future<bool> checkServiceHealth() async {
+    try {
+      await _firestore.collection('_health_check').limit(1).get();
+      debugPrint('Firebase service is healthy');
+      return true;
+    } catch (e) {
+      debugPrint('Firebase service health check failed: $e');
+      return false;
+    }
+  }
+}

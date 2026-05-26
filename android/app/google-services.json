@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "88114908795",
+    "project_id": "sinyal-f5ec2",
+    "storage_bucket": "sinyal-f5ec2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:88114908795:android:6f7ffada441826f1195cde",
+        "android_client_info": {
+          "package_name": "com.janjan.sinyal"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "88114908795-4riojb1opk42mbgp0ld8naajnbeu8h77.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.janjan.sinyal",
+            "certificate_hash": "9a2e76e0ad75617b3399854d121feba76b1a20f8"
+          }
+        },
+        {
+          "client_id": "88114908795-c6n52nilqf3k3dcj7a91ma9cl4fspoh1.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDAiFutxOGIqC5nt8pWbaWi2DZfepxbnQ4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "88114908795-c6n52nilqf3k3dcj7a91ma9cl4fspoh1.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
