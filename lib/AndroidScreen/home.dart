@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:sinyal/models/recent_update.dart';
 import 'package:sinyal/services/firebase_service.dart';
 import 'package:sinyal/widgets/app_background.dart';
 
@@ -90,27 +91,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       onInteractionChanged: _setMapInteractionActive,
                     ),
                     const SizedBox(height: 12),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 4),
-                      child: Text(
-                        'Recent Updates',
-                        style: TextStyle(
-                          color: HomeScreen._textPrimary,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    const _UpdateTile(
-                      title: 'Flood in Obrero',
-                      timeLabel: '5 min ago',
-                    ),
-                    const SizedBox(height: 10),
-                    const _UpdateTile(
-                      title: 'Road Blocked - Downtown',
-                      timeLabel: '10 min ago',
-                    ),
+                    const _RecentUpdatesSection(),
                   ],
                 ),
               ),
@@ -992,19 +973,93 @@ class _NamedMapLocation {
   final LatLng point;
 }
 
+class _RecentUpdatesSection extends StatelessWidget {
+  const _RecentUpdatesSection();
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            'Recent Updates',
+            style: TextStyle(
+              color: HomeScreen._textPrimary,
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        StreamBuilder<List<RecentUpdate>>(
+          stream: FirebaseService().getRecentUpdates(limit: 5),
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return const _UpdateStatusTile(
+                icon: Icons.cloud_off_rounded,
+                title: 'Updates unavailable',
+                message: 'Recent updates could not be loaded right now.',
+              );
+            }
+
+            if (snapshot.connectionState == ConnectionState.waiting &&
+                !snapshot.hasData) {
+              return const _UpdateStatusTile(
+                icon: Icons.sync_rounded,
+                title: 'Loading updates',
+                message: 'Checking for the latest announcements.',
+              );
+            }
+
+            final updates = snapshot.data ?? const <RecentUpdate>[];
+            if (updates.isEmpty) {
+              return const _UpdateStatusTile(
+                icon: Icons.campaign_outlined,
+                title: 'No updates yet',
+                message: 'The admin desk has not posted any recent updates.',
+              );
+            }
+
+            return Column(
+              children: [
+                for (var index = 0; index < updates.length; index++) ...[
+                  _UpdateTile(
+                    title: updates[index].title,
+                    details: updates[index].details,
+                    timeLabel: _formatRelativeUpdateTime(updates[index].updatedAt),
+                    onTap: updates[index].hasDetails
+                        ? () => _showUpdateDetailsSheet(context, updates[index])
+                        : null,
+                  ),
+                  if (index < updates.length - 1) const SizedBox(height: 10),
+                ],
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
 class _UpdateTile extends StatelessWidget {
   const _UpdateTile({
     required this.title,
+    required this.details,
     required this.timeLabel,
+    this.onTap,
   });
 
   final String title;
+  final String details;
   final String timeLabel;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       decoration: BoxDecoration(
         color: HomeScreen._panelColor,
         borderRadius: BorderRadius.circular(16),
@@ -1017,52 +1072,228 @@ class _UpdateTile extends StatelessWidget {
           ),
         ],
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 26,
-            height: 26,
-            decoration: BoxDecoration(
-              color: const Color(0xFFFF7C28).withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: const Icon(
-              Icons.warning_amber_rounded,
-              color: Color(0xFFFF9A3D),
-              size: 18,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: RichText(
-              text: TextSpan(
-                style: const TextStyle(
-                  color: HomeScreen._textPrimary,
-                  fontSize: 14,
-                ),
-                children: [
-                  TextSpan(
-                    text: title,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(16),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 26,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFF7C28).withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(9),
                   ),
-                  TextSpan(
-                    text: ' - $timeLabel',
-                    style: const TextStyle(
+                  child: const Icon(
+                    Icons.campaign_rounded,
+                    color: Color(0xFFFF9A3D),
+                    size: 18,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          color: HomeScreen._textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (details.trim().isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          details.trim(),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: HomeScreen._textSecondary,
+                            fontSize: 12.5,
+                            height: 1.45,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 6),
+                      Text(
+                        timeLabel,
+                        style: const TextStyle(
+                          color: HomeScreen._textSecondary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (onTap != null) ...[
+                  const SizedBox(width: 8),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 4),
+                    child: Icon(
+                      Icons.chevron_right_rounded,
                       color: HomeScreen._textSecondary,
-                      fontWeight: FontWeight.w500,
                     ),
                   ),
                 ],
-              ),
+              ],
             ),
           ),
-          const SizedBox(width: 8),
-          const Icon(
-            Icons.chevron_right_rounded,
-            color: HomeScreen._textSecondary,
+        ),
+      ),
+    );
+  }
+}
+
+class _UpdateStatusTile extends StatelessWidget {
+  const _UpdateStatusTile({
+    required this.icon,
+    required this.title,
+    required this.message,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 18, 18, 18),
+      decoration: BoxDecoration(
+        color: HomeScreen._panelColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: HomeScreen._panelBorder),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: const Color(0xFF85C6FF), size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: HomeScreen._textPrimary,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  message,
+                  style: const TextStyle(
+                    color: HomeScreen._textSecondary,
+                    fontSize: 12.5,
+                    height: 1.45,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
+}
+
+void _showUpdateDetailsSheet(BuildContext context, RecentUpdate update) {
+  showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: const Color(0xFF192331),
+    showDragHandle: true,
+    builder: (context) {
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                update.title,
+                style: const TextStyle(
+                  color: HomeScreen._textPrimary,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                _formatDetailedUpdateTime(update.updatedAt),
+                style: const TextStyle(
+                  color: HomeScreen._textSecondary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (update.hasDetails) ...[
+                const SizedBox(height: 16),
+                Text(
+                  update.details,
+                  style: const TextStyle(
+                    color: HomeScreen._textPrimary,
+                    fontSize: 14,
+                    height: 1.6,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+String _formatRelativeUpdateTime(DateTime date) {
+  final difference = DateTime.now().difference(date);
+
+  if (difference.inMinutes < 1) {
+    return 'Just now';
+  }
+  if (difference.inMinutes < 60) {
+    return '${difference.inMinutes} min ago';
+  }
+  if (difference.inHours < 24) {
+    return '${difference.inHours} hr ago';
+  }
+  if (difference.inDays < 7) {
+    return '${difference.inDays} day ago';
+  }
+  return _formatDetailedUpdateTime(date);
+}
+
+String _formatDetailedUpdateTime(DateTime date) {
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  final hour = date.hour % 12 == 0 ? 12 : date.hour % 12;
+  final minute = date.minute.toString().padLeft(2, '0');
+  final period = date.hour >= 12 ? 'PM' : 'AM';
+  return '${months[date.month - 1]} ${date.day}, ${date.year}  $hour:$minute $period';
 }

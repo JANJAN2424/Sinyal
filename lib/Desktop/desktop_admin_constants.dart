@@ -12,5 +12,3 @@ const desktopAccentMint = Color(0xFF58D5A7);
 const desktopAccentAmber = Color(0xFFFFC16B);
 const desktopAccentRose = Color(0xFFFF7F73);
 const desktopDangerTop = Color(0xFFFF5C46);
-const desktopAdminUsername = 'Master123';
-const desktopAdminPassword = 'Master123@';

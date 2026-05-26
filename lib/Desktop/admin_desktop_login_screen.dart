@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:sinyal/AndroidScreen/login_screen.dart';
+import 'package:sinyal/services/firebase_service.dart';
 import 'package:sinyal/services/admin_session_service.dart';
 import 'package:sinyal/widgets/app_background.dart';
 
+import 'admin_accounts.dart';
 import 'desktop_admin_constants.dart';
 import 'desktop_landing_page.dart';
 
@@ -31,13 +34,13 @@ class _AdminDesktopLoginScreenState extends State<AdminDesktopLoginScreen> {
   bool _isSigningIn = false;
   bool _obscurePassword = true;
   String? _errorText;
-  late final TextEditingController _usernameController;
+  late final TextEditingController _emailController;
   late final TextEditingController _passwordController;
 
   @override
   void initState() {
     super.initState();
-    _usernameController = TextEditingController();
+    _emailController = TextEditingController();
     _passwordController = TextEditingController();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _redirectIfAdminSessionExists();
@@ -46,7 +49,7 @@ class _AdminDesktopLoginScreenState extends State<AdminDesktopLoginScreen> {
 
   @override
   void dispose() {
-    _usernameController.dispose();
+    _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
   }
@@ -64,14 +67,27 @@ class _AdminDesktopLoginScreenState extends State<AdminDesktopLoginScreen> {
     });
 
     try {
-      final username = _usernameController.text.trim();
+      final email = _emailController.text.trim().toLowerCase();
       final password = _passwordController.text;
 
-      if (username != desktopAdminUsername ||
-          password != desktopAdminPassword) {
+      if (!isAuthorizedDesktopAdminEmail(email)) {
         setState(() {
-          _errorText = 'Invalid admin username or password.';
+          _errorText = 'This email is not in the desktop admin allowlist.';
         });
+        return;
+      }
+
+      final user = await FirebaseService().signInWithEmail(email, password);
+      final signedInEmail = user?.email?.trim().toLowerCase();
+
+      if (!isAuthorizedDesktopAdminEmail(signedInEmail)) {
+        await FirebaseService().signOut();
+        if (mounted) {
+          setState(() {
+            _errorText =
+                'This Firebase account is not allowed to access admin desktop.';
+          });
+        }
         return;
       }
 
@@ -82,6 +98,14 @@ class _AdminDesktopLoginScreenState extends State<AdminDesktopLoginScreen> {
       }
 
       Navigator.of(context).pushReplacementNamed('/admin-home');
+    } on FirebaseAuthException catch (error) {
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _errorText = FirebaseService().describeFieldReportError(error);
+      });
     } finally {
       if (mounted) {
         setState(() {
@@ -92,13 +116,32 @@ class _AdminDesktopLoginScreenState extends State<AdminDesktopLoginScreen> {
   }
 
   Future<void> _redirectIfAdminSessionExists() async {
+    final sessionService = AdminSessionService.instance;
+    final restoredUser = await FirebaseService().restoreCurrentUser();
     final isAdminLoggedIn = await AdminSessionService.instance
         .isAdminLoggedIn();
-    if (!mounted || !isAdminLoggedIn) {
+    final isAuthorizedAdmin = isAuthorizedDesktopAdminEmail(
+      restoredUser?.email,
+    );
+
+    if (isAuthorizedAdmin) {
+      if (!isAdminLoggedIn) {
+        await sessionService.setAdminLoggedIn(true);
+      }
+      if (!mounted) {
+        return;
+      }
+      Navigator.of(context).pushReplacementNamed('/admin-home');
       return;
     }
 
-    Navigator.of(context).pushReplacementNamed('/admin-home');
+    if (isAdminLoggedIn) {
+      await sessionService.clearAdminSession();
+    }
+
+    if (!mounted) {
+      return;
+    }
   }
 
   @override
@@ -113,60 +156,55 @@ class _AdminDesktopLoginScreenState extends State<AdminDesktopLoginScreen> {
             builder: (context, constraints) {
               final isCompactDesktop = constraints.maxWidth < 1120;
 
-              return Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1240),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(28, 28, 28, 28),
-                    child: isCompactDesktop
-                        ? Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              const AdminDesktopLandingPage(compact: true),
-                              const SizedBox(height: 22),
-                              _AdminDesktopLoginCard(
-                                isSigningIn: _isSigningIn,
-                                usernameController: _usernameController,
-                                passwordController: _passwordController,
-                                obscurePassword: _obscurePassword,
-                                errorText: _errorText,
-                                onPressed: _handleDesktopSignIn,
-                                onTogglePasswordVisibility: () {
-                                  setState(() {
-                                    _obscurePassword = !_obscurePassword;
-                                  });
-                                },
-                              ),
-                            ],
-                          )
-                        : Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Expanded(
-                                flex: 12,
-                                child: AdminDesktopLandingPage(),
-                              ),
-                              const SizedBox(width: 24),
-                              Expanded(
-                                flex: 7,
-                                child: _AdminDesktopLoginCard(
-                                  isSigningIn: _isSigningIn,
-                                  usernameController: _usernameController,
-                                  passwordController: _passwordController,
-                                  obscurePassword: _obscurePassword,
-                                  errorText: _errorText,
-                                  onPressed: _handleDesktopSignIn,
-                                  onTogglePasswordVisibility: () {
-                                    setState(() {
-                                      _obscurePassword = !_obscurePassword;
-                                    });
-                                  },
-                                ),
-                              ),
-                            ],
+              return SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(28, 28, 28, 28),
+                child: isCompactDesktop
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const AdminDesktopLandingPage(compact: true),
+                          const SizedBox(height: 22),
+                          _AdminDesktopLoginCard(
+                            isSigningIn: _isSigningIn,
+                            emailController: _emailController,
+                            passwordController: _passwordController,
+                            obscurePassword: _obscurePassword,
+                            errorText: _errorText,
+                            onPressed: _handleDesktopSignIn,
+                            onTogglePasswordVisibility: () {
+                              setState(() {
+                                _obscurePassword = !_obscurePassword;
+                              });
+                            },
                           ),
-                  ),
-                ),
+                        ],
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Expanded(
+                            flex: 12,
+                            child: AdminDesktopLandingPage(),
+                          ),
+                          const SizedBox(width: 24),
+                          Expanded(
+                            flex: 7,
+                            child: _AdminDesktopLoginCard(
+                              isSigningIn: _isSigningIn,
+                              emailController: _emailController,
+                              passwordController: _passwordController,
+                              obscurePassword: _obscurePassword,
+                              errorText: _errorText,
+                              onPressed: _handleDesktopSignIn,
+                              onTogglePasswordVisibility: () {
+                                setState(() {
+                                  _obscurePassword = !_obscurePassword;
+                                });
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
               );
             },
           ),
@@ -179,7 +217,7 @@ class _AdminDesktopLoginScreenState extends State<AdminDesktopLoginScreen> {
 class _AdminDesktopLoginCard extends StatelessWidget {
   const _AdminDesktopLoginCard({
     required this.isSigningIn,
-    required this.usernameController,
+    required this.emailController,
     required this.passwordController,
     required this.obscurePassword,
     required this.errorText,
@@ -188,7 +226,7 @@ class _AdminDesktopLoginCard extends StatelessWidget {
   });
 
   final bool isSigningIn;
-  final TextEditingController usernameController;
+  final TextEditingController emailController;
   final TextEditingController passwordController;
   final bool obscurePassword;
   final String? errorText;
@@ -225,7 +263,7 @@ class _AdminDesktopLoginCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           const Text(
-            'Use the desktop admin credentials to open the SINYAL command center.',
+            'Use an authorized admin email and its Firebase password to open the SINYAL command center.',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: desktopTextSecondary,
@@ -233,44 +271,12 @@ class _AdminDesktopLoginCard extends StatelessWidget {
               height: 1.5,
             ),
           ),
-          const SizedBox(height: 22),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.05),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-            ),
-            child: const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Desktop Credentials',
-                  style: TextStyle(
-                    color: desktopTextPrimary,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                SizedBox(height: 6),
-                Text(
-                  'Username: Master123\nPassword: Master123@',
-                  style: TextStyle(
-                    color: desktopTextSecondary,
-                    fontSize: 13,
-                    height: 1.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
           const SizedBox(height: 18),
           _AdminDesktopInputField(
-            controller: usernameController,
-            label: 'Username',
-            hintText: 'Enter admin username',
-            icon: Icons.person_rounded,
+            controller: emailController,
+            label: 'Admin Email',
+            hintText: 'Enter admin email',
+            icon: Icons.alternate_email_rounded,
             enabled: !isSigningIn,
             textInputAction: TextInputAction.next,
           ),
@@ -347,7 +353,7 @@ class _AdminDesktopLoginCard extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           const Text(
-            'Desktop access is limited to authorized administrators.',
+            'Desktop access is limited to Firebase-authenticated admin accounts in the allowlist.',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: desktopTextSecondary,

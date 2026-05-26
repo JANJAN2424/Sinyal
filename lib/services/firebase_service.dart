@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -7,6 +8,7 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sinyal/firebase_options.dart';
+import 'package:sinyal/models/recent_update.dart';
 
 class FirebaseService {
   // Singleton pattern
@@ -41,6 +43,13 @@ class FirebaseService {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
     );
+    if (kIsWeb) {
+      try {
+        await FirebaseAuth.instance.setPersistence(Persistence.LOCAL);
+      } catch (e) {
+        debugPrint('Failed to set Firebase auth persistence: $e');
+      }
+    }
     debugPrint('Firebase initialized successfully!');
   }
 
@@ -52,10 +61,71 @@ class FirebaseService {
       final userCredential = await _auth.signInAnonymously();
       debugPrint('Signed in anonymously: ${userCredential.user?.uid}');
       return userCredential.user;
+    } on FirebaseAuthException catch (e) {
+      debugPrint('Anonymous sign in failed [${e.code}]: ${e.message}');
+      return null;
     } catch (e) {
       debugPrint('Anonymous sign in failed: $e');
       return null;
     }
+  }
+
+  Future<void> ensureFieldReportAccess() async {
+    if (currentUser != null) {
+      return;
+    }
+    throw FirebaseAuthException(
+      code: 'admin-auth-required',
+      message:
+          'Sign in with an authorized admin email before opening the desktop report feed.',
+    );
+  }
+
+  String describeFieldReportError(Object error) {
+    if (error is FirebaseAuthException) {
+      switch (error.code) {
+        case 'operation-not-allowed':
+        case 'admin-restricted-operation':
+          return 'Anonymous Firebase Auth is disabled. Enable Anonymous sign-in in Firebase Authentication.';
+        case 'admin-auth-required':
+          return error.message ??
+              'Sign in with an authorized admin email to load the desktop report feed.';
+        case 'invalid-recent-update':
+          return error.message ?? 'Enter a valid title before saving.';
+        case 'user-not-found':
+          return 'This admin email is not registered in Firebase Authentication.';
+        case 'wrong-password':
+        case 'invalid-credential':
+          return 'The admin email or password is incorrect.';
+        case 'network-request-failed':
+          return 'Firebase authentication could not reach the network. Check the desktop internet connection.';
+        case 'missing-anonymous-user':
+          return error.message ??
+              'Firebase did not create an anonymous desktop session.';
+        default:
+          return error.message ??
+              'Firebase authentication failed with code: ${error.code}.';
+      }
+    }
+
+    if (error is FirebaseException) {
+      switch (error.code) {
+        case 'permission-denied':
+          return 'Firestore denied this request. Update your Firestore rules to allow the needed admin access.';
+        case 'unavailable':
+          return 'Firestore is temporarily unavailable. Check your connection and try refresh.';
+        case 'failed-precondition':
+          return 'Firestore needs additional setup for this query. Check Firebase console configuration.';
+        default:
+          return error.message ?? 'Firestore failed with code: ${error.code}.';
+      }
+    }
+
+    final text = error.toString();
+    if (text.isEmpty) {
+      return 'Unknown Firebase error while loading the shared report feed.';
+    }
+    return text;
   }
 
   // Sign in with Google
@@ -109,9 +179,14 @@ class FirebaseService {
       );
       debugPrint('Signed in: ${userCredential.user?.email}');
       return userCredential.user;
+    } on FirebaseAuthException {
+      rethrow;
     } catch (e) {
       debugPrint('Sign in failed: $e');
-      return null;
+      throw FirebaseAuthException(
+        code: 'email-sign-in-failed',
+        message: e.toString(),
+      );
     }
   }
 
@@ -180,6 +255,98 @@ class FirebaseService {
     }
     final user = await signInAnonymously();
     return user != null;
+  }
+
+  Future<User?> restoreCurrentUser({
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    final existingUser = _auth.currentUser;
+    if (existingUser != null) {
+      return existingUser;
+    }
+
+    try {
+      return await _auth.authStateChanges().first.timeout(timeout);
+    } on TimeoutException {
+      debugPrint('Timed out while waiting for Firebase auth restore.');
+      return _auth.currentUser;
+    } catch (e) {
+      debugPrint('Failed to restore Firebase auth state: $e');
+      return _auth.currentUser;
+    }
+  }
+
+  // ========== RECENT UPDATES ==========
+
+  Stream<List<RecentUpdate>> getRecentUpdates({int limit = 10}) {
+    return _firestore
+        .collection('recent_updates')
+        .orderBy('updatedAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map(
+          (snapshot) => snapshot.docs
+              .map(_recentUpdateFromDocument)
+              .toList(growable: false),
+        );
+  }
+
+  Future<void> saveRecentUpdate({
+    String? updateId,
+    required String title,
+    required String details,
+  }) async {
+    final user = currentUser;
+    if (user == null || user.isAnonymous) {
+      throw FirebaseAuthException(
+        code: 'admin-auth-required',
+        message:
+            'Sign in with an authorized admin email before managing recent updates.',
+      );
+    }
+
+    final normalizedTitle = title.trim();
+    final normalizedDetails = details.trim();
+    if (normalizedTitle.isEmpty) {
+      throw FirebaseAuthException(
+        code: 'invalid-recent-update',
+        message: 'Enter a title before publishing this update.',
+      );
+    }
+
+    final nowIso = DateTime.now().toIso8601String();
+    final payload = <String, dynamic>{
+      'title': normalizedTitle,
+      'details': normalizedDetails,
+      'authorEmail': user.email,
+      'updatedAt': FieldValue.serverTimestamp(),
+      'clientUpdatedAt': nowIso,
+    };
+
+    final collection = _firestore.collection('recent_updates');
+    if (updateId == null) {
+      await collection.add({
+        ...payload,
+        'createdAt': FieldValue.serverTimestamp(),
+        'clientCreatedAt': nowIso,
+      });
+      return;
+    }
+
+    await collection.doc(updateId).set(payload, SetOptions(merge: true));
+  }
+
+  Future<void> deleteRecentUpdate(String updateId) async {
+    final user = currentUser;
+    if (user == null || user.isAnonymous) {
+      throw FirebaseAuthException(
+        code: 'admin-auth-required',
+        message:
+            'Sign in with an authorized admin email before deleting recent updates.',
+      );
+    }
+
+    await _firestore.collection('recent_updates').doc(updateId).delete();
   }
 
   // ========== FIELD REPORTS ==========
@@ -256,6 +423,22 @@ class FirebaseService {
       return DateTime.tryParse(fallbackIso) ?? DateTime.now();
     }
     return DateTime.now();
+  }
+
+  RecentUpdate _recentUpdateFromDocument(
+    QueryDocumentSnapshot<Map<String, dynamic>> document,
+  ) {
+    final data = document.data();
+    return RecentUpdate(
+      id: document.id,
+      title: (data['title'] as String? ?? '').trim(),
+      details: (data['details'] as String? ?? '').trim(),
+      updatedAt: _dateTimeFromValue(
+        data['updatedAt'],
+        fallbackIso: data['clientUpdatedAt'] as String?,
+      ),
+      authorEmail: (data['authorEmail'] as String?)?.trim(),
+    );
   }
 
   // ========== USER PROFILE MANAGEMENT ==========

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:sinyal/Desktop/admin_accounts.dart';
 import 'package:sinyal/services/admin_session_service.dart';
 import 'package:sinyal/services/firebase_service.dart';
 import 'package:sinyal/widgets/app_background.dart';
@@ -86,13 +87,29 @@ class _SinYalSplashScreenState extends State<SinYalSplashScreen>
   }
 
   Future<String> _resolveNextRoute() async {
+    final firebaseService = FirebaseService();
     final isAdminLoggedIn = await AdminSessionService.instance
         .isAdminLoggedIn();
-    if (isAdminLoggedIn) {
-      return '/admin-home';
+    final restoredUser = await firebaseService.restoreCurrentUser();
+    final isAuthorizedAdmin = isAuthorizedDesktopAdminEmail(
+      restoredUser?.email,
+    );
+
+    if (isAdminLoggedIn && isAuthorizedAdmin) {
+      return '/home';
+    }
+    if (isAdminLoggedIn && !isAuthorizedAdmin) {
+      await AdminSessionService.instance.clearAdminSession();
     }
 
-    return FirebaseService().hasAuthenticatedSession ? '/home' : '/login';
+    if (isAuthorizedAdmin) {
+      await AdminSessionService.instance.setAdminLoggedIn(true);
+      return '/home';
+    }
+
+    final hasAuthenticatedSession =
+        restoredUser != null && !restoredUser.isAnonymous;
+    return hasAuthenticatedSession ? '/home' : '/login';
   }
 
   @override

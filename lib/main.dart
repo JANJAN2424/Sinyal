@@ -1,5 +1,6 @@
 import 'package:sinyal/AndroidScreen/emergency_report_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:sinyal/Desktop/admin_recent_updates_screen.dart';
 import 'package:sinyal/Desktop/d_landing_page.dart';
 import 'package:sinyal/AndroidScreen/incident_report_screen.dart';
 import 'package:sinyal/AndroidScreen/profile_screen.dart';
@@ -44,6 +45,7 @@ class MyApp extends StatelessWidget {
         '/login': (context) => const ResponsiveLoginScreen(),
         '/admin-home': (context) => const AdminDesktopHomeScreen(),
         '/admin-login': (context) => const AdminDesktopLoginScreen(),
+        '/admin-updates': (context) => const AdminRecentUpdatesScreen(),
         '/profile': (context) => const ProfileScreen(),
         '/splash': (context) => const SinYalSplashScreen(),
       },

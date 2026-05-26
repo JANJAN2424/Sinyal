@@ -1,21 +1,61 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:sinyal/AndroidScreen/home.dart';
+import 'package:sinyal/Desktop/admin_desktop_navigation_panel.dart';
 import 'package:sinyal/services/admin_session_service.dart';
 import 'package:sinyal/services/firebase_service.dart';
 import 'package:sinyal/widgets/app_background.dart';
 
+import 'admin_accounts.dart';
 import 'desktop_admin_constants.dart';
 
-class ResponsiveHomeScreen extends StatelessWidget {
+class ResponsiveHomeScreen extends StatefulWidget {
   const ResponsiveHomeScreen({super.key});
 
   @override
+  State<ResponsiveHomeScreen> createState() => _ResponsiveHomeScreenState();
+}
+
+class _ResponsiveHomeScreenState extends State<ResponsiveHomeScreen> {
+  late final Future<User?> _restoredUserFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _restoredUserFuture = FirebaseService().restoreCurrentUser();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    if (width >= desktopBreakpoint) {
-      return const AdminDesktopHomeScreen();
-    }
-    return const HomeScreen();
+    return FutureBuilder<User?>(
+      future: _restoredUserFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Scaffold(
+            body: AppBackground(
+              imageOpacity: 0.28,
+              child: Center(
+                child: CircularProgressIndicator(
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    desktopAccentBlue,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        final width = MediaQuery.sizeOf(context).width;
+        final restoredUser = snapshot.data ?? FirebaseService().currentUser;
+        final isAuthorizedAdmin = isAuthorizedDesktopAdminEmail(
+          restoredUser?.email,
+        );
+        if (width >= desktopBreakpoint && isAuthorizedAdmin) {
+          return const AdminDesktopHomeScreen();
+        }
+        return const HomeScreen();
+      },
+    );
   }
 }
 
@@ -29,6 +69,7 @@ class AdminDesktopHomeScreen extends StatefulWidget {
 class _AdminDesktopHomeScreenState extends State<AdminDesktopHomeScreen> {
   bool _isLoggingOut = false;
   bool _isPreparingFeed = true;
+  String? _feedStatusMessage;
 
   @override
   void initState() {
@@ -38,7 +79,97 @@ class _AdminDesktopHomeScreenState extends State<AdminDesktopHomeScreen> {
 
   Future<void> _prepareFeed() async {
     try {
-      await FirebaseService().ensureAuthenticated();
+      final restoredUser = await FirebaseService().restoreCurrentUser();
+      if (!isAuthorizedDesktopAdminEmail(
+        restoredUser?.email,
+      )) {
+        throw FirebaseAuthException(
+          code: 'admin-auth-required',
+          message:
+              'Sign in with an authorized admin email before opening the desktop report feed.',
+        );
+      }
+      await FirebaseService().ensureFieldReportAccess();
+      if (mounted) {
+        setState(() {
+          _feedStatusMessage = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _feedStatusMessage = FirebaseService().describeFieldReportError(
+            error,
+          );
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isPreparingFeed = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _handleRefreshFeed() async {
+    if (_isPreparingFeed || _isLoggingOut) {
+      return;
+    }
+
+    if (mounted) {
+      setState(() {
+        _isPreparingFeed = true;
+      });
+    }
+
+    try {
+      final restoredUser = await FirebaseService().restoreCurrentUser();
+      if (!isAuthorizedDesktopAdminEmail(
+        restoredUser?.email,
+      )) {
+        throw FirebaseAuthException(
+          code: 'admin-auth-required',
+          message:
+              'Sign in with an authorized admin email before opening the desktop report feed.',
+        );
+      }
+      await FirebaseService().ensureFieldReportAccess();
+      if (mounted) {
+        setState(() {
+          _feedStatusMessage = null;
+        });
+      }
+
+      if (!mounted) {
+        return;
+      }
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Admin desktop feed refreshed.')),
+        );
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _feedStatusMessage = FirebaseService().describeFieldReportError(
+            error,
+          );
+        });
+      }
+
+      if (!mounted) {
+        return;
+      }
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(FirebaseService().describeFieldReportError(error)),
+          ),
+        );
     } finally {
       if (mounted) {
         setState(() {
@@ -93,7 +224,7 @@ class _AdminDesktopHomeScreenState extends State<AdminDesktopHomeScreen> {
     final user = FirebaseService().currentUser;
     final name = user?.displayName?.trim().isNotEmpty == true
         ? user!.displayName!.trim()
-        : user?.email ?? desktopAdminUsername;
+        : user?.email ?? 'Admin User';
     final now = DateTime.now();
 
     return Scaffold(
@@ -108,168 +239,52 @@ class _AdminDesktopHomeScreenState extends State<AdminDesktopHomeScreen> {
 
               return SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(24, 24, 24, 30),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1440),
-                    child: isCompactDesktop
-                        ? Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              const _DashboardSidebar(),
-                              const SizedBox(height: 22),
-                              _DashboardMainContent(
-                                name: name,
-                                now: now,
-                                isPreparingFeed: _isPreparingFeed,
-                                isLoggingOut: _isLoggingOut,
-                                onLogout: _isLoggingOut ? null : _handleLogout,
-                              ),
-                            ],
-                          )
-                        : Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const SizedBox(
-                                width: 292,
-                                child: _DashboardSidebar(),
-                              ),
-                              const SizedBox(width: 24),
-                              Expanded(
-                                child: _DashboardMainContent(
-                                  name: name,
-                                  now: now,
-                                  isPreparingFeed: _isPreparingFeed,
-                                  isLoggingOut: _isLoggingOut,
-                                  onLogout: _isLoggingOut
-                                      ? null
-                                      : _handleLogout,
-                                ),
-                              ),
-                            ],
+                child: isCompactDesktop
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const AdminDesktopNavigationPanel(
+                            currentSection: AdminDesktopSection.dashboard,
                           ),
-                  ),
-                ),
+                          const SizedBox(height: 22),
+                          _DashboardMainContent(
+                            name: name,
+                            now: now,
+                            isPreparingFeed: _isPreparingFeed,
+                            feedStatusMessage: _feedStatusMessage,
+                            isLoggingOut: _isLoggingOut,
+                            onRefresh: _handleRefreshFeed,
+                            onLogout: _isLoggingOut ? null : _handleLogout,
+                          ),
+                        ],
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const SizedBox(
+                            width: 292,
+                            child: AdminDesktopNavigationPanel(
+                              currentSection: AdminDesktopSection.dashboard,
+                            ),
+                          ),
+                          const SizedBox(width: 24),
+                          Expanded(
+                            child: _DashboardMainContent(
+                              name: name,
+                              now: now,
+                              isPreparingFeed: _isPreparingFeed,
+                              feedStatusMessage: _feedStatusMessage,
+                              isLoggingOut: _isLoggingOut,
+                              onRefresh: _handleRefreshFeed,
+                              onLogout: _isLoggingOut ? null : _handleLogout,
+                            ),
+                          ),
+                        ],
+                      ),
               );
             },
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _DashboardSidebar extends StatelessWidget {
-  const _DashboardSidebar();
-
-  @override
-  Widget build(BuildContext context) {
-    return _DashboardPanel(
-      padding: const EdgeInsets.fromLTRB(22, 22, 22, 22),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: desktopAccentRose.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: desktopAccentRose.withValues(alpha: 0.24),
-              ),
-            ),
-            child: const Text(
-              'Desktop Admin Access',
-              style: TextStyle(
-                color: Color(0xFFFFD0CB),
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.35,
-              ),
-            ),
-          ),
-          const SizedBox(height: 22),
-          Row(
-            children: [
-              Container(
-                width: 56,
-                height: 56,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.12),
-                  ),
-                ),
-                child: Image.asset(
-                  'assets/icons/logo.png',
-                  fit: BoxFit.contain,
-                ),
-              ),
-              const SizedBox(width: 14),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'SINYAL',
-                      style: TextStyle(
-                        color: desktopTextPrimary,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    SizedBox(height: 4),
-                    Text(
-                      'Live Report Desk',
-                      style: TextStyle(
-                        color: desktopTextSecondary,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          const Text(
-            'This desktop view is now connected to the Android emergency and incident report forms.',
-            style: TextStyle(
-              color: desktopTextSecondary,
-              fontSize: 13,
-              height: 1.6,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          const SizedBox(height: 20),
-          const _SidebarInfoCard(
-            icon: Icons.phone_android_rounded,
-            title: 'Android feed',
-            description:
-                'New field reports appear here after mobile submission.',
-            accent: desktopAccentBlue,
-          ),
-          const SizedBox(height: 14),
-          const _SidebarInfoCard(
-            icon: Icons.cloud_done_rounded,
-            title: 'Firebase sync',
-            description:
-                'Desktop reads the shared Firestore report collection.',
-            accent: desktopAccentMint,
-          ),
-          const SizedBox(height: 14),
-          const _SidebarInfoCard(
-            icon: Icons.remove_circle_outline_rounded,
-            title: 'Cleaned up',
-            description:
-                'Unused placeholder desktop actions and mock panels were removed.',
-            accent: desktopAccentAmber,
-          ),
-        ],
       ),
     );
   }
@@ -280,14 +295,18 @@ class _DashboardMainContent extends StatelessWidget {
     required this.name,
     required this.now,
     required this.isPreparingFeed,
+    required this.feedStatusMessage,
     required this.isLoggingOut,
+    required this.onRefresh,
     required this.onLogout,
   });
 
   final String name;
   final DateTime now;
   final bool isPreparingFeed;
+  final String? feedStatusMessage;
   final bool isLoggingOut;
+  final VoidCallback? onRefresh;
   final VoidCallback? onLogout;
 
   @override
@@ -298,7 +317,9 @@ class _DashboardMainContent extends StatelessWidget {
         _DashboardHeader(
           name: name,
           now: now,
+          isPreparingFeed: isPreparingFeed,
           isLoggingOut: isLoggingOut,
+          onRefresh: onRefresh,
           onLogout: onLogout,
         ),
         const SizedBox(height: 20),
@@ -310,12 +331,16 @@ class _DashboardMainContent extends StatelessWidget {
             builder: (context, snapshot) {
               if (snapshot.hasError) {
                 return _DashboardErrorState(
-                  message:
-                      'The desktop could not read the shared report feed yet. Check your Firebase connection and rules.',
+                  message: FirebaseService().describeFieldReportError(
+                    snapshot.error!,
+                  ),
                 );
               }
 
               final reports = snapshot.data ?? const <Map<String, dynamic>>[];
+              if (feedStatusMessage != null && reports.isEmpty) {
+                return _DashboardErrorState(message: feedStatusMessage!);
+              }
               final summary = _ReportSummary.fromReports(reports);
 
               return _LiveReportsContent(reports: reports, summary: summary);
@@ -330,13 +355,17 @@ class _DashboardHeader extends StatelessWidget {
   const _DashboardHeader({
     required this.name,
     required this.now,
+    required this.isPreparingFeed,
     required this.isLoggingOut,
+    required this.onRefresh,
     required this.onLogout,
   });
 
   final String name;
   final DateTime now;
+  final bool isPreparingFeed;
   final bool isLoggingOut;
+  final VoidCallback? onRefresh;
   final VoidCallback? onLogout;
 
   @override
@@ -383,10 +412,20 @@ class _DashboardHeader extends StatelessWidget {
             ],
           ),
         ),
-        _HeaderAccountPanel(
-          name: name,
-          isLoggingOut: isLoggingOut,
-          onLogout: onLogout,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            _HeaderRefreshButton(
+              isRefreshing: isPreparingFeed,
+              onPressed: onRefresh,
+            ),
+            const SizedBox(height: 12),
+            _HeaderAccountPanel(
+              name: name,
+              isLoggingOut: isLoggingOut,
+              onLogout: onLogout,
+            ),
+          ],
         ),
       ],
     );
@@ -908,6 +947,53 @@ class _HeaderAccountPanel extends StatelessWidget {
   }
 }
 
+class _HeaderRefreshButton extends StatelessWidget {
+  const _HeaderRefreshButton({
+    required this.isRefreshing,
+    required this.onPressed,
+  });
+
+  final bool isRefreshing;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return ElevatedButton.icon(
+      onPressed: isRefreshing ? null : onPressed,
+      style: ElevatedButton.styleFrom(
+        backgroundColor: Colors.white.withValues(alpha: 0.08),
+        foregroundColor: desktopTextPrimary,
+        disabledBackgroundColor: Colors.white.withValues(alpha: 0.08),
+        disabledForegroundColor: desktopTextPrimary,
+        elevation: 0,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+        ),
+      ),
+      icon: isRefreshing
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+                valueColor: AlwaysStoppedAnimation<Color>(desktopAccentBlue),
+              ),
+            )
+          : const Icon(
+              Icons.refresh_rounded,
+              size: 18,
+              color: desktopAccentBlue,
+            ),
+      label: Text(
+        isRefreshing ? 'Refreshing...' : 'Refresh Feed',
+        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+      ),
+    );
+  }
+}
+
 class _HeaderAccountMenuButton extends StatelessWidget {
   const _HeaderAccountMenuButton({
     required this.isLoggingOut,
@@ -1007,73 +1093,6 @@ class _HeaderMenuItemLabel extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _SidebarInfoCard extends StatelessWidget {
-  const _SidebarInfoCard({
-    required this.icon,
-    required this.title,
-    required this.description,
-    required this.accent,
-  });
-
-  final IconData icon;
-  final String title;
-  final String description;
-  final Color accent;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-      decoration: BoxDecoration(
-        color: desktopSurface.withValues(alpha: 0.94),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Icon(icon, color: accent, size: 22),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: desktopTextPrimary,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  description,
-                  style: const TextStyle(
-                    color: desktopTextSecondary,
-                    fontSize: 12,
-                    height: 1.5,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
