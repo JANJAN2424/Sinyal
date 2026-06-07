@@ -2,7 +2,66 @@ import 'package:flutter/material.dart';
 
 import 'desktop_admin_constants.dart';
 
-enum AdminDesktopSection { dashboard, updates }
+enum AdminDesktopSection { dashboard, updates, mapChecker }
+
+class AdminDesktopPageShell extends StatelessWidget {
+  const AdminDesktopPageShell({
+    super.key,
+    required this.currentSection,
+    required this.child,
+    this.compactBreakpoint = 1180,
+  });
+
+  final AdminDesktopSection currentSection;
+  final Widget child;
+  final double compactBreakpoint;
+
+  static const _pagePadding = EdgeInsets.fromLTRB(24, 24, 24, 30);
+  static const _sidebarWidth = 292.0;
+  static const _sidebarGap = 24.0;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isCompact = constraints.maxWidth < compactBreakpoint;
+
+        if (isCompact) {
+          return SingleChildScrollView(
+            padding: _pagePadding,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AdminDesktopNavigationPanel(currentSection: currentSection),
+                const SizedBox(height: 22),
+                child,
+              ],
+            ),
+          );
+        }
+
+        return Padding(
+          padding: _pagePadding,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: _sidebarWidth,
+                child: AdminDesktopNavigationPanel(
+                  currentSection: currentSection,
+                ),
+              ),
+              const SizedBox(width: _sidebarGap),
+              Expanded(
+                child: SingleChildScrollView(child: child),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
 
 class AdminDesktopNavigationPanel extends StatelessWidget {
   const AdminDesktopNavigationPanel({
@@ -100,7 +159,7 @@ class AdminDesktopNavigationPanel extends StatelessWidget {
           ),
           const SizedBox(height: 24),
           const Text(
-            'Use these shortcuts to move between the live dashboard and the mobile update manager.',
+            'Use these shortcuts to move between the dashboard, mobile updates, and coordinate checker.',
             style: TextStyle(
               color: desktopTextSecondary,
               fontSize: 13,
@@ -118,7 +177,7 @@ class AdminDesktopNavigationPanel extends StatelessWidget {
             onTap: currentSection == AdminDesktopSection.dashboard
                 ? null
                 : () {
-                    Navigator.of(context).pushReplacementNamed('/admin-home');
+                    _openAdminSection(context, '/admin-home');
                   },
           ),
           const SizedBox(height: 14),
@@ -131,14 +190,29 @@ class AdminDesktopNavigationPanel extends StatelessWidget {
             onTap: currentSection == AdminDesktopSection.updates
                 ? null
                 : () {
-                    Navigator.of(
-                      context,
-                    ).pushReplacementNamed('/admin-updates');
+                    _openAdminSection(context, '/admin-updates');
+                  },
+          ),
+          const SizedBox(height: 14),
+          _AdminDesktopNavButton(
+            title: 'Map Checker',
+            description: 'Paste coordinates and verify exact locations.',
+            icon: Icons.map_rounded,
+            isActive: currentSection == AdminDesktopSection.mapChecker,
+            accent: desktopAccentAmber,
+            onTap: currentSection == AdminDesktopSection.mapChecker
+                ? null
+                : () {
+                    _openAdminSection(context, '/admin-map-checker');
                   },
           ),
         ],
       ),
     );
+  }
+
+  void _openAdminSection(BuildContext context, String routeName) {
+    Navigator.of(context).pushNamedAndRemoveUntil(routeName, (route) => false);
   }
 }
 

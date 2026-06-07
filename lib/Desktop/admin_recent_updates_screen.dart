@@ -222,104 +222,100 @@ class _AdminRecentUpdatesScreenState extends State<AdminRecentUpdatesScreen> {
                     ),
                   ),
                 )
-              : Align(
-                  alignment: Alignment.topCenter,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1360),
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(24, 24, 24, 30),
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final isStacked = constraints.maxWidth < 1120;
-
-                          if (isStacked) {
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                const AdminDesktopNavigationPanel(
-                                  currentSection: AdminDesktopSection.updates,
-                                ),
-                                const SizedBox(height: 22),
-                                const _UpdatesPageHeader(),
-                                const SizedBox(height: 22),
-                                _UpdateComposerPanel(
-                                  titleController: _titleController,
-                                  detailsController: _detailsController,
-                                  isSaving: _isSaving,
-                                  editingUpdateId: _editingUpdateId,
-                                  formError: _formError,
-                                  onSave: _handleSave,
-                                  onCancelEdit: _resetEditor,
-                                ),
-                                const SizedBox(height: 18),
-                                _PublishedUpdatesPanel(
-                                  deletingUpdateId: _deletingUpdateId,
-                                  editingUpdateId: _editingUpdateId,
-                                  onEdit: _startEditing,
-                                  onDelete: _handleDelete,
-                                ),
-                              ],
-                            );
-                          }
-
-                          return Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const SizedBox(
-                                width: 292,
-                                child: AdminDesktopNavigationPanel(
-                                  currentSection: AdminDesktopSection.updates,
-                                ),
-                              ),
-                              const SizedBox(width: 24),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                                  children: [
-                                    const _UpdatesPageHeader(),
-                                    const SizedBox(height: 22),
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Expanded(
-                                          flex: 5,
-                                          child: _UpdateComposerPanel(
-                                            titleController: _titleController,
-                                            detailsController:
-                                                _detailsController,
-                                            isSaving: _isSaving,
-                                            editingUpdateId: _editingUpdateId,
-                                            formError: _formError,
-                                            onSave: _handleSave,
-                                            onCancelEdit: _resetEditor,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 18),
-                                        Expanded(
-                                          flex: 7,
-                                          child: _PublishedUpdatesPanel(
-                                            deletingUpdateId:
-                                                _deletingUpdateId,
-                                            editingUpdateId: _editingUpdateId,
-                                            onEdit: _startEditing,
-                                            onDelete: _handleDelete,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          );
-                        },
-                      ),
-                    ),
+              : AdminDesktopPageShell(
+                  currentSection: AdminDesktopSection.updates,
+                  child: _UpdatesMainContent(
+                    titleController: _titleController,
+                    detailsController: _detailsController,
+                    isSaving: _isSaving,
+                    editingUpdateId: _editingUpdateId,
+                    formError: _formError,
+                    deletingUpdateId: _deletingUpdateId,
+                    onSave: _handleSave,
+                    onCancelEdit: _resetEditor,
+                    onEdit: _startEditing,
+                    onDelete: _handleDelete,
                   ),
                 ),
         ),
       ),
+    );
+  }
+}
+
+class _UpdatesMainContent extends StatelessWidget {
+  const _UpdatesMainContent({
+    required this.titleController,
+    required this.detailsController,
+    required this.isSaving,
+    required this.editingUpdateId,
+    required this.formError,
+    required this.deletingUpdateId,
+    required this.onSave,
+    required this.onCancelEdit,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final TextEditingController titleController;
+  final TextEditingController detailsController;
+  final bool isSaving;
+  final String? editingUpdateId;
+  final String? formError;
+  final String? deletingUpdateId;
+  final VoidCallback onSave;
+  final VoidCallback onCancelEdit;
+  final ValueChanged<RecentUpdate> onEdit;
+  final ValueChanged<RecentUpdate> onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _UpdatesPageHeader(),
+        const SizedBox(height: 22),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final isStacked = constraints.maxWidth < 920;
+            final composerPanel = _UpdateComposerPanel(
+              titleController: titleController,
+              detailsController: detailsController,
+              isSaving: isSaving,
+              editingUpdateId: editingUpdateId,
+              formError: formError,
+              onSave: onSave,
+              onCancelEdit: onCancelEdit,
+            );
+            final publishedPanel = _PublishedUpdatesPanel(
+              deletingUpdateId: deletingUpdateId,
+              editingUpdateId: editingUpdateId,
+              onEdit: onEdit,
+              onDelete: onDelete,
+            );
+
+            if (isStacked) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  composerPanel,
+                  const SizedBox(height: 18),
+                  publishedPanel,
+                ],
+              );
+            }
+
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(flex: 5, child: composerPanel),
+                const SizedBox(width: 18),
+                Expanded(flex: 7, child: publishedPanel),
+              ],
+            );
+          },
+        ),
+      ],
     );
   }
 }

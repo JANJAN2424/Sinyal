@@ -412,6 +412,19 @@ class FirebaseService {
         });
   }
 
+  Future<void> deleteFieldReport(String reportId) async {
+    final user = currentUser;
+    if (user == null || user.isAnonymous) {
+      throw FirebaseAuthException(
+        code: 'admin-auth-required',
+        message:
+            'Sign in with an authorized admin email before deleting field reports.',
+      );
+    }
+
+    await _firestore.collection('field_reports').doc(reportId).delete();
+  }
+
   DateTime _dateTimeFromValue(dynamic value, {String? fallbackIso}) {
     if (value is Timestamp) {
       return value.toDate();

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:sinyal/AndroidScreen/home.dart';
 import 'package:sinyal/Desktop/admin_desktop_navigation_panel.dart';
@@ -233,56 +234,17 @@ class _AdminDesktopHomeScreenState extends State<AdminDesktopHomeScreen> {
         topColor: const Color(0xFF152131),
         bottomColor: desktopCanvas,
         child: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final isCompactDesktop = constraints.maxWidth < 1180;
-
-              return SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(24, 24, 24, 30),
-                child: isCompactDesktop
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const AdminDesktopNavigationPanel(
-                            currentSection: AdminDesktopSection.dashboard,
-                          ),
-                          const SizedBox(height: 22),
-                          _DashboardMainContent(
-                            name: name,
-                            now: now,
-                            isPreparingFeed: _isPreparingFeed,
-                            feedStatusMessage: _feedStatusMessage,
-                            isLoggingOut: _isLoggingOut,
-                            onRefresh: _handleRefreshFeed,
-                            onLogout: _isLoggingOut ? null : _handleLogout,
-                          ),
-                        ],
-                      )
-                    : Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const SizedBox(
-                            width: 292,
-                            child: AdminDesktopNavigationPanel(
-                              currentSection: AdminDesktopSection.dashboard,
-                            ),
-                          ),
-                          const SizedBox(width: 24),
-                          Expanded(
-                            child: _DashboardMainContent(
-                              name: name,
-                              now: now,
-                              isPreparingFeed: _isPreparingFeed,
-                              feedStatusMessage: _feedStatusMessage,
-                              isLoggingOut: _isLoggingOut,
-                              onRefresh: _handleRefreshFeed,
-                              onLogout: _isLoggingOut ? null : _handleLogout,
-                            ),
-                          ),
-                        ],
-                      ),
-              );
-            },
+          child: AdminDesktopPageShell(
+            currentSection: AdminDesktopSection.dashboard,
+            child: _DashboardMainContent(
+              name: name,
+              now: now,
+              isPreparingFeed: _isPreparingFeed,
+              feedStatusMessage: _feedStatusMessage,
+              isLoggingOut: _isLoggingOut,
+              onRefresh: _handleRefreshFeed,
+              onLogout: _isLoggingOut ? null : _handleLogout,
+            ),
           ),
         ),
       ),
@@ -543,13 +505,110 @@ class _SummaryGrid extends StatelessWidget {
   }
 }
 
-class _RecentReportsCard extends StatelessWidget {
+class _RecentReportsCard extends StatefulWidget {
   const _RecentReportsCard({required this.reports});
 
   final List<Map<String, dynamic>> reports;
 
   @override
+  State<_RecentReportsCard> createState() => _RecentReportsCardState();
+}
+
+class _RecentReportsCardState extends State<_RecentReportsCard> {
+  final ScrollController _reportsScrollController = ScrollController();
+  String? _deletingReportId;
+
+  @override
+  void dispose() {
+    _reportsScrollController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleDeleteReport(Map<String, dynamic> report) async {
+    final reportId = report['id'] as String?;
+    if (reportId == null || reportId.trim().isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('This report cannot be deleted yet.')),
+        );
+      return;
+    }
+
+    final title = report['title'] as String? ?? 'this report';
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text(
+            'Delete Report',
+            style: TextStyle(color: desktopTextPrimary),
+          ),
+          content: Text(
+            'Remove "$title" from the Android reports feed?',
+            style: const TextStyle(color: desktopTextSecondary),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFD94A3C),
+              ),
+              child: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (shouldDelete != true || !mounted) {
+      return;
+    }
+
+    setState(() {
+      _deletingReportId = reportId;
+    });
+
+    try {
+      await FirebaseService().deleteFieldReport(reportId);
+
+      if (!mounted) {
+        return;
+      }
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('Report deleted.')));
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(FirebaseService().describeFieldReportError(error)),
+          ),
+        );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _deletingReportId = null;
+        });
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final maxReportListHeight =
+        (MediaQuery.sizeOf(context).height * 0.56).clamp(280.0, 620.0).toDouble();
+
     return _DashboardPanel(
       padding: const EdgeInsets.fromLTRB(22, 22, 22, 22),
       child: Column(
@@ -574,13 +633,39 @@ class _RecentReportsCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 18),
-          if (reports.isEmpty)
+          if (widget.reports.isEmpty)
             const _EmptyReportsState()
           else
-            for (var index = 0; index < reports.length; index++) ...[
-              _ReportTile(report: reports[index]),
-              if (index != reports.length - 1) const SizedBox(height: 12),
-            ],
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxReportListHeight),
+              child: Scrollbar(
+                controller: _reportsScrollController,
+                thumbVisibility: widget.reports.length > 3,
+                trackVisibility: widget.reports.length > 3,
+                radius: const Radius.circular(999),
+                child: ListView.separated(
+                  controller: _reportsScrollController,
+                  primary: false,
+                  shrinkWrap: true,
+                  physics: const ClampingScrollPhysics(),
+                  padding: const EdgeInsets.only(right: 10),
+                  itemCount: widget.reports.length,
+                  itemBuilder: (context, index) {
+                    final report = widget.reports[index];
+                    final reportId = report['id'] as String?;
+
+                    return _ReportTile(
+                      report: report,
+                      isDeleting:
+                          reportId != null && reportId == _deletingReportId,
+                      onDelete: () => _handleDeleteReport(report),
+                    );
+                  },
+                  separatorBuilder: (context, index) =>
+                      const SizedBox(height: 12),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -766,9 +851,15 @@ class _SummaryCard extends StatelessWidget {
 }
 
 class _ReportTile extends StatelessWidget {
-  const _ReportTile({required this.report});
+  const _ReportTile({
+    required this.report,
+    required this.onDelete,
+    required this.isDeleting,
+  });
 
   final Map<String, dynamic> report;
+  final VoidCallback onDelete;
+  final bool isDeleting;
 
   @override
   Widget build(BuildContext context) {
@@ -778,6 +869,7 @@ class _ReportTile extends StatelessWidget {
         ? desktopAccentRose
         : desktopAccentAmber;
     final description = (report['description'] as String? ?? '').trim();
+    final coordinatesText = _reportCoordinatesText(report);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
@@ -838,6 +930,32 @@ class _ReportTile extends StatelessWidget {
                             ),
                           ),
                         ),
+                        const SizedBox(width: 6),
+                        IconButton(
+                          onPressed: isDeleting ? null : onDelete,
+                          tooltip: 'Delete report',
+                          constraints: const BoxConstraints.tightFor(
+                            width: 34,
+                            height: 34,
+                          ),
+                          padding: EdgeInsets.zero,
+                          icon: isDeleting
+                              ? const SizedBox(
+                                  width: 17,
+                                  height: 17,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                      desktopAccentRose,
+                                    ),
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.delete_outline_rounded,
+                                  color: desktopAccentRose,
+                                  size: 20,
+                                ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -874,6 +992,12 @@ class _ReportTile extends StatelessWidget {
               _ReportMetaChip(
                 icon: Icons.location_on_outlined,
                 label: _reportLocationLabel(report),
+                tooltip: coordinatesText == null
+                    ? null
+                    : 'Copy coordinates',
+                onPressed: coordinatesText == null
+                    ? null
+                    : () => _copyCoordinates(context, coordinatesText),
               ),
               _ReportMetaChip(
                 icon: Icons.schedule_rounded,
@@ -884,6 +1008,22 @@ class _ReportTile extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _copyCoordinates(
+    BuildContext context,
+    String coordinatesText,
+  ) async {
+    await Clipboard.setData(ClipboardData(text: coordinatesText));
+    if (!context.mounted) {
+      return;
+    }
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text('Copied coordinates: $coordinatesText')),
+      );
   }
 }
 
@@ -1098,14 +1238,21 @@ class _HeaderMenuItemLabel extends StatelessWidget {
 }
 
 class _ReportMetaChip extends StatelessWidget {
-  const _ReportMetaChip({required this.icon, required this.label});
+  const _ReportMetaChip({
+    required this.icon,
+    required this.label,
+    this.tooltip,
+    this.onPressed,
+  });
 
   final IconData icon;
   final String label;
+  final String? tooltip;
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    final chip = Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.05),
@@ -1126,6 +1273,21 @@ class _ReportMetaChip extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+
+    if (onPressed == null) {
+      return chip;
+    }
+
+    return Tooltip(
+      message: tooltip ?? label,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onPressed,
+          child: chip,
+        ),
       ),
     );
   }
@@ -1454,6 +1616,26 @@ String _reportLocationLabel(Map<String, dynamic> report) {
     return 'Location unavailable';
   }
   return locationLabel;
+}
+
+String? _reportCoordinatesText(Map<String, dynamic> report) {
+  final latitude = _doubleFromValue(report['latitude']);
+  final longitude = _doubleFromValue(report['longitude']);
+  if (latitude == null || longitude == null) {
+    return null;
+  }
+
+  return '${latitude.toStringAsFixed(5)}, ${longitude.toStringAsFixed(5)}';
+}
+
+double? _doubleFromValue(dynamic value) {
+  if (value is num) {
+    return value.toDouble();
+  }
+  if (value is String) {
+    return double.tryParse(value);
+  }
+  return null;
 }
 
 IconData _reportIcon(Map<String, dynamic> report) {
