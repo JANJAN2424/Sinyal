@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:sinyal/AndroidScreen/home.dart';
 import 'package:sinyal/Desktop/admin_desktop_navigation_panel.dart';
@@ -252,7 +253,7 @@ class _AdminDesktopHomeScreenState extends State<AdminDesktopHomeScreen> {
   }
 }
 
-class _DashboardMainContent extends StatelessWidget {
+class _DashboardMainContent extends StatefulWidget {
   const _DashboardMainContent({
     required this.name,
     required this.now,
@@ -272,20 +273,81 @@ class _DashboardMainContent extends StatelessWidget {
   final VoidCallback? onLogout;
 
   @override
+  State<_DashboardMainContent> createState() => _DashboardMainContentState();
+}
+
+class _DashboardMainContentState extends State<_DashboardMainContent> {
+  late final AudioPlayer _reportAlertPlayer;
+  var _knownReportIds = <String>{};
+  var _hasSeededReportIds = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _reportAlertPlayer = AudioPlayer()..setReleaseMode(ReleaseMode.stop);
+  }
+
+  @override
+  void dispose() {
+    _reportAlertPlayer.dispose();
+    super.dispose();
+  }
+
+  void _syncReportAlert(List<Map<String, dynamic>> reports) {
+    final currentReportIds = reports
+        .map((report) => report['id'])
+        .whereType<String>()
+        .where((id) => id.isNotEmpty)
+        .toSet();
+
+    if (!_hasSeededReportIds) {
+      _knownReportIds = currentReportIds;
+      _hasSeededReportIds = true;
+      return;
+    }
+
+    final hasNewReport = currentReportIds.any(
+      (id) => !_knownReportIds.contains(id),
+    );
+    _knownReportIds = currentReportIds;
+
+    if (!hasNewReport) {
+      return;
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _playReportAlert();
+      }
+    });
+  }
+
+  Future<void> _playReportAlert() async {
+    try {
+      await _reportAlertPlayer.stop();
+      await _reportAlertPlayer.play(
+        AssetSource('sounds/emergency_alert.wav'),
+      );
+    } catch (error) {
+      debugPrint('Unable to play report alert sound: $error');
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _DashboardHeader(
-          name: name,
-          now: now,
-          isPreparingFeed: isPreparingFeed,
-          isLoggingOut: isLoggingOut,
-          onRefresh: onRefresh,
-          onLogout: onLogout,
+          name: widget.name,
+          now: widget.now,
+          isPreparingFeed: widget.isPreparingFeed,
+          isLoggingOut: widget.isLoggingOut,
+          onRefresh: widget.onRefresh,
+          onLogout: widget.onLogout,
         ),
         const SizedBox(height: 20),
-        if (isPreparingFeed)
+        if (widget.isPreparingFeed)
           const _DashboardLoadingState()
         else
           StreamBuilder<List<Map<String, dynamic>>>(
@@ -300,8 +362,14 @@ class _DashboardMainContent extends StatelessWidget {
               }
 
               final reports = snapshot.data ?? const <Map<String, dynamic>>[];
-              if (feedStatusMessage != null && reports.isEmpty) {
-                return _DashboardErrorState(message: feedStatusMessage!);
+              if (snapshot.hasData) {
+                _syncReportAlert(reports);
+              }
+
+              if (widget.feedStatusMessage != null && reports.isEmpty) {
+                return _DashboardErrorState(
+                  message: widget.feedStatusMessage!,
+                );
               }
               final summary = _ReportSummary.fromReports(reports);
 

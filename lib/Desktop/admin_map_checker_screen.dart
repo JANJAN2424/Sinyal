@@ -1,13 +1,23 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:sinyal/Desktop/admin_desktop_navigation_panel.dart';
 import 'package:sinyal/Desktop/desktop_admin_constants.dart';
 import 'package:sinyal/widgets/app_background.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_windows/webview_windows.dart';
+
+const _gpsCoordinatesHomeUrl = 'https://www.gps-coordinates.net/';
+
+String _gpsCoordinatesSatelliteUrl(LatLng location) {
+  final latitude = location.latitude.toStringAsFixed(6);
+  final longitude = location.longitude.toStringAsFixed(6);
+  return 'https://www.gps-coordinates.net/latitude-longitude/'
+      '$latitude/$longitude/19/satellite';
+}
 
 class AdminMapCheckerScreen extends StatefulWidget {
   const AdminMapCheckerScreen({super.key});
@@ -17,20 +27,76 @@ class AdminMapCheckerScreen extends StatefulWidget {
 }
 
 class _AdminMapCheckerScreenState extends State<AdminMapCheckerScreen> {
-  static const _defaultCenter = LatLng(9.07764, 126.18564);
-
-  final MapController _mapController = MapController();
+  final WebviewController _webviewController = WebviewController();
   final TextEditingController _coordinatesController = TextEditingController();
+  final List<StreamSubscription<dynamic>> _webviewSubscriptions = [];
 
   LatLng? _checkedLocation;
   String? _errorText;
+  String? _browserErrorText;
+  String _currentBrowserUrl = _gpsCoordinatesHomeUrl;
   bool _isResolvingIdentifier = false;
-  bool _mapReady = false;
+  bool _isBrowserInitialized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _initializeGpsBrowser();
+  }
 
   @override
   void dispose() {
+    for (final subscription in _webviewSubscriptions) {
+      subscription.cancel();
+    }
+    _webviewController.dispose();
     _coordinatesController.dispose();
     super.dispose();
+  }
+
+  Future<void> _initializeGpsBrowser() async {
+    try {
+      await _webviewController.initialize();
+      _webviewSubscriptions.add(
+        _webviewController.url.listen((url) {
+          if (!mounted) {
+            return;
+          }
+          setState(() {
+            _currentBrowserUrl = url;
+          });
+        }),
+      );
+      await _webviewController.setBackgroundColor(Colors.white);
+      await _webviewController.setPopupWindowPolicy(
+        WebviewPopupWindowPolicy.deny,
+      );
+
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _isBrowserInitialized = true;
+        _browserErrorText = null;
+      });
+      await _loadBrowserUrl(_currentBrowserUrl);
+    } on PlatformException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _browserErrorText = error.message == null || error.message!.isEmpty
+            ? 'Could not start the GPS Coordinates browser.'
+            : 'Could not start the GPS Coordinates browser: ${error.message}';
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _browserErrorText = 'Could not start the GPS Coordinates browser.';
+      });
+    }
   }
 
   Future<void> _pasteCoordinates() async {
@@ -72,7 +138,7 @@ class _AdminMapCheckerScreenState extends State<AdminMapCheckerScreen> {
       _checkedLocation = parsedLocation;
       _errorText = null;
     });
-    _moveMap(parsedLocation);
+    await _loadBrowserForLocation(parsedLocation);
   }
 
   Future<void> _checkGpsCoordinatesIdentifier(String identifier) async {
@@ -99,7 +165,7 @@ class _AdminMapCheckerScreenState extends State<AdminMapCheckerScreen> {
         _checkedLocation = location;
         _errorText = null;
       });
-      _moveMap(location);
+      await _loadBrowserForLocation(location);
     } catch (_) {
       if (!mounted) {
         return;
@@ -141,11 +207,74 @@ class _AdminMapCheckerScreenState extends State<AdminMapCheckerScreen> {
     return LatLng(latitude, longitude);
   }
 
-  void _moveMap(LatLng location) {
-    if (!_mapReady) {
+  Future<void> _loadBrowserForLocation(LatLng location) {
+    return _loadBrowserUrl(_gpsCoordinatesSatelliteUrl(location));
+  }
+
+  Future<void> _loadBrowserUrl(String url) async {
+    setState(() {
+      _currentBrowserUrl = url;
+    });
+
+    if (!_isBrowserInitialized) {
       return;
     }
-    _mapController.move(location, 17);
+
+    try {
+      await _webviewController.loadUrl(url);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _browserErrorText = null;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _browserErrorText = 'Could not load GPS Coordinates in the browser.';
+      });
+    }
+  }
+
+  Future<void> _reloadGpsBrowser() async {
+    if (!_isBrowserInitialized) {
+      await _loadBrowserUrl(_currentBrowserUrl);
+      return;
+    }
+
+    try {
+      await _webviewController.reload();
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _browserErrorText = 'Could not reload GPS Coordinates.';
+      });
+    }
+  }
+
+  Future<void> _openGpsBrowserExternal() async {
+    final uri = Uri.tryParse(_currentBrowserUrl);
+    if (uri == null) {
+      return;
+    }
+
+    final didLaunch = await launchUrl(
+      uri,
+      mode: LaunchMode.externalApplication,
+    );
+    if (!mounted || didLaunch) {
+      return;
+    }
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('Could not open GPS Coordinates.')),
+      );
   }
 
   LatLng? _parseCoordinates(String input) {
@@ -227,20 +356,18 @@ class _AdminMapCheckerScreenState extends State<AdminMapCheckerScreen> {
           child: AdminDesktopPageShell(
             currentSection: AdminDesktopSection.mapChecker,
             child: _MapCheckerContent(
-              mapController: _mapController,
+              webviewController: _webviewController,
               coordinatesController: _coordinatesController,
               checkedLocation: _checkedLocation,
               errorText: _errorText,
+              browserErrorText: _browserErrorText,
+              currentBrowserUrl: _currentBrowserUrl,
               isResolvingIdentifier: _isResolvingIdentifier,
+              isBrowserInitialized: _isBrowserInitialized,
               onPaste: _pasteCoordinates,
               onCheck: _checkCoordinates,
-              onMapReady: () {
-                _mapReady = true;
-                final checkedLocation = _checkedLocation;
-                if (checkedLocation != null) {
-                  _moveMap(checkedLocation);
-                }
-              },
+              onReloadBrowser: _reloadGpsBrowser,
+              onOpenBrowserExternal: _openGpsBrowserExternal,
             ),
           ),
         ),
@@ -251,24 +378,32 @@ class _AdminMapCheckerScreenState extends State<AdminMapCheckerScreen> {
 
 class _MapCheckerContent extends StatelessWidget {
   const _MapCheckerContent({
-    required this.mapController,
+    required this.webviewController,
     required this.coordinatesController,
     required this.checkedLocation,
     required this.errorText,
+    required this.browserErrorText,
+    required this.currentBrowserUrl,
     required this.isResolvingIdentifier,
+    required this.isBrowserInitialized,
     required this.onPaste,
     required this.onCheck,
-    required this.onMapReady,
+    required this.onReloadBrowser,
+    required this.onOpenBrowserExternal,
   });
 
-  final MapController mapController;
+  final WebviewController webviewController;
   final TextEditingController coordinatesController;
   final LatLng? checkedLocation;
   final String? errorText;
+  final String? browserErrorText;
+  final String currentBrowserUrl;
   final bool isResolvingIdentifier;
+  final bool isBrowserInitialized;
   final Future<void> Function() onPaste;
   final Future<void> Function() onCheck;
-  final VoidCallback onMapReady;
+  final Future<void> Function() onReloadBrowser;
+  final Future<void> Function() onOpenBrowserExternal;
 
   @override
   Widget build(BuildContext context) {
@@ -288,10 +423,13 @@ class _MapCheckerContent extends StatelessWidget {
               onPaste: onPaste,
               onCheck: onCheck,
             );
-            final map = _CoordinateMapPanel(
-              mapController: mapController,
-              checkedLocation: checkedLocation,
-              onMapReady: onMapReady,
+            final browser = _GpsCoordinatesBrowserPanel(
+              controller: webviewController,
+              currentUrl: currentBrowserUrl,
+              errorText: browserErrorText,
+              isInitialized: isBrowserInitialized,
+              onReload: onReloadBrowser,
+              onOpenExternal: onOpenBrowserExternal,
             );
 
             if (isStacked) {
@@ -300,7 +438,7 @@ class _MapCheckerContent extends StatelessWidget {
                 children: [
                   controls,
                   const SizedBox(height: 18),
-                  map,
+                  browser,
                 ],
               );
             }
@@ -310,7 +448,7 @@ class _MapCheckerContent extends StatelessWidget {
               children: [
                 Expanded(flex: 4, child: controls),
                 const SizedBox(width: 18),
-                Expanded(flex: 7, child: map),
+                Expanded(flex: 7, child: browser),
               ],
             );
           },
@@ -638,13 +776,6 @@ class _LocationSummary extends StatelessWidget {
         const SnackBar(content: Text('GPS Coordinates link copied.')),
       );
   }
-
-  String _gpsCoordinatesSatelliteUrl(LatLng location) {
-    final latitude = location.latitude.toStringAsFixed(6);
-    final longitude = location.longitude.toStringAsFixed(6);
-    return 'https://www.gps-coordinates.net/latitude-longitude/'
-        '$latitude/$longitude/19/satellite';
-  }
 }
 
 class _CoordinateLine extends StatelessWidget {
@@ -680,88 +811,48 @@ class _CoordinateLine extends StatelessWidget {
   }
 }
 
-class _CoordinateMapPanel extends StatelessWidget {
-  const _CoordinateMapPanel({
-    required this.mapController,
-    required this.checkedLocation,
-    required this.onMapReady,
+class _GpsCoordinatesBrowserPanel extends StatelessWidget {
+  const _GpsCoordinatesBrowserPanel({
+    required this.controller,
+    required this.currentUrl,
+    required this.errorText,
+    required this.isInitialized,
+    required this.onReload,
+    required this.onOpenExternal,
   });
 
-  final MapController mapController;
-  final LatLng? checkedLocation;
-  final VoidCallback onMapReady;
+  final WebviewController controller;
+  final String currentUrl;
+  final String? errorText;
+  final bool isInitialized;
+  final Future<void> Function() onReload;
+  final Future<void> Function() onOpenExternal;
 
   @override
   Widget build(BuildContext context) {
-    final center = checkedLocation ?? _AdminMapCheckerScreenState._defaultCenter;
-
     return _MapCheckerPanel(
       padding: EdgeInsets.zero,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(28),
         child: SizedBox(
-          height: 560,
-          child: Stack(
+          height: 640,
+          child: Column(
             children: [
-              FlutterMap(
-                mapController: mapController,
-                options: MapOptions(
-                  initialCenter: center,
-                  initialZoom: checkedLocation == null ? 12 : 17,
-                  keepAlive: true,
-                  onMapReady: onMapReady,
-                  interactionOptions: const InteractionOptions(
-                    flags: InteractiveFlag.drag |
-                        InteractiveFlag.flingAnimation |
-                        InteractiveFlag.pinchMove |
-                        InteractiveFlag.pinchZoom |
-                        InteractiveFlag.doubleTapZoom |
-                        InteractiveFlag.scrollWheelZoom,
+              _BrowserToolbar(
+                currentUrl: currentUrl,
+                isInitialized: isInitialized,
+                onReload: onReload,
+                onOpenExternal: onOpenExternal,
+              ),
+              Expanded(
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(color: Colors.white),
+                  child: _BrowserViewport(
+                    controller: controller,
+                    errorText: errorText,
+                    isInitialized: isInitialized,
                   ),
                 ),
-                children: [
-                  TileLayer(
-                    urlTemplate:
-                        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-                    userAgentPackageName: 'com.janjan.sinyal',
-                    maxNativeZoom: 19,
-                    maxZoom: 19,
-                  ),
-                  if (checkedLocation != null)
-                    MarkerLayer(
-                      markers: [
-                        Marker(
-                          point: checkedLocation!,
-                          width: 142,
-                          height: 96,
-                          alignment: Alignment.bottomCenter,
-                          child: const IgnorePointer(
-                            child: _CheckedLocationMarker(),
-                          ),
-                        ),
-                      ],
-                    ),
-                ],
-              ),
-              Positioned(
-                top: 16,
-                left: 16,
-                child: _MapStatusBadge(
-                  text: checkedLocation == null
-                      ? 'Paste coordinates to place a marker'
-                      : 'Marker placed at exact coordinates',
-                  icon: checkedLocation == null
-                      ? Icons.content_paste_search_rounded
-                      : Icons.gps_fixed_rounded,
-                  color: checkedLocation == null
-                      ? desktopAccentAmber
-                      : desktopAccentMint,
-                ),
-              ),
-              const Positioned(
-                right: 16,
-                bottom: 16,
-                child: _MapAttributionBadge(),
               ),
             ],
           ),
@@ -771,44 +862,73 @@ class _CoordinateMapPanel extends StatelessWidget {
   }
 }
 
-class _CheckedLocationMarker extends StatelessWidget {
-  const _CheckedLocationMarker();
+class _BrowserToolbar extends StatelessWidget {
+  const _BrowserToolbar({
+    required this.currentUrl,
+    required this.isInitialized,
+    required this.onReload,
+    required this.onOpenExternal,
+  });
+
+  final String currentUrl;
+  final bool isInitialized;
+  final Future<void> Function() onReload;
+  final Future<void> Function() onOpenExternal;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: 142,
-      height: 96,
-      child: Stack(
-        alignment: Alignment.bottomCenter,
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: const BoxDecoration(color: Color(0xFF101927)),
+      child: Row(
         children: [
-          Positioned(
-            top: 0,
+          const Icon(
+            Icons.public_rounded,
+            color: desktopAccentMint,
+            size: 19,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              height: 38,
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
               decoration: BoxDecoration(
-                color: const Color(0xFF07111D).withValues(alpha: 0.88),
+                color: Colors.white.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: desktopAccentMint),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
               ),
-              child: const Text(
-                'Exact Location',
-                style: TextStyle(
+              child: Text(
+                currentUrl,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
                   color: desktopTextPrimary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w900,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
             ),
           ),
-          Positioned(
-            bottom: 0,
-            child: Image.asset(
-              'assets/icons/location.png',
-              width: 56,
-              height: 56,
-              fit: BoxFit.contain,
-            ),
+          const SizedBox(width: 10),
+          IconButton.filledTonal(
+            tooltip: 'Reload GPS Coordinates',
+            onPressed: isInitialized
+                ? () {
+                    onReload();
+                  }
+                : null,
+            icon: const Icon(Icons.refresh_rounded),
+            color: desktopAccentBlue,
+          ),
+          const SizedBox(width: 6),
+          IconButton.filledTonal(
+            tooltip: 'Open in browser',
+            onPressed: () {
+              onOpenExternal();
+            },
+            icon: const Icon(Icons.open_in_new_rounded),
+            color: desktopAccentAmber,
           ),
         ],
       ),
@@ -816,62 +936,128 @@ class _CheckedLocationMarker extends StatelessWidget {
   }
 }
 
-class _MapStatusBadge extends StatelessWidget {
-  const _MapStatusBadge({
-    required this.text,
-    required this.icon,
-    required this.color,
+class _BrowserViewport extends StatelessWidget {
+  const _BrowserViewport({
+    required this.controller,
+    required this.errorText,
+    required this.isInitialized,
   });
 
-  final String text;
-  final IconData icon;
-  final Color color;
+  final WebviewController controller;
+  final String? errorText;
+  final bool isInitialized;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFF07111D).withValues(alpha: 0.82),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.42)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, color: color, size: 17),
-          const SizedBox(width: 8),
-          Text(
-            text,
-            style: const TextStyle(
-              color: desktopTextPrimary,
-              fontSize: 12,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ],
-      ),
+    if (errorText != null) {
+      return _BrowserMessage(
+        icon: Icons.browser_not_supported_rounded,
+        title: 'Browser unavailable',
+        message: errorText!,
+      );
+    }
+
+    if (!isInitialized) {
+      return const _BrowserMessage(
+        icon: Icons.travel_explore_rounded,
+        title: 'Loading GPS Coordinates',
+        message: 'Opening https://www.gps-coordinates.net/ inside Sinyal.',
+        showSpinner: true,
+      );
+    }
+
+    return Stack(
+      children: [
+        Webview(
+          controller,
+          permissionRequested: _denyPermission,
+        ),
+        StreamBuilder<LoadingState>(
+          stream: controller.loadingState,
+          builder: (context, snapshot) {
+            if (snapshot.data != LoadingState.loading) {
+              return const SizedBox.shrink();
+            }
+
+            return const Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: LinearProgressIndicator(
+                minHeight: 3,
+                color: desktopAccentBlue,
+                backgroundColor: Colors.transparent,
+              ),
+            );
+          },
+        ),
+      ],
     );
+  }
+
+  Future<WebviewPermissionDecision> _denyPermission(
+    String url,
+    WebviewPermissionKind kind,
+    bool isUserInitiated,
+  ) async {
+    return WebviewPermissionDecision.deny;
   }
 }
 
-class _MapAttributionBadge extends StatelessWidget {
-  const _MapAttributionBadge();
+class _BrowserMessage extends StatelessWidget {
+  const _BrowserMessage({
+    required this.icon,
+    required this.title,
+    required this.message,
+    this.showSpinner = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+  final bool showSpinner;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: const Color(0xFF07111D).withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: const Text(
-        'Esri World Imagery',
-        style: TextStyle(
-          color: desktopTextSecondary,
-          fontSize: 10,
-          fontWeight: FontWeight.w700,
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (showSpinner)
+              const SizedBox(
+                width: 34,
+                height: 34,
+                child: CircularProgressIndicator(
+                  strokeWidth: 3,
+                  color: desktopAccentBlue,
+                ),
+              )
+            else
+              Icon(icon, color: desktopAccentRose, size: 38),
+            const SizedBox(height: 16),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Color(0xFF111827),
+                fontSize: 18,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: const Color(0xFF111827).withValues(alpha: 0.72),
+                fontSize: 13,
+                height: 1.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
         ),
       ),
     );
